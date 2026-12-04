@@ -1,0 +1,8 @@
+<Solution>
+  <Configurations>
+    <Platform Name="ARM64" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="MPCHC-Scrobbler.vcxproj" Id="7f5e5b38-bd89-42fc-8640-9d4188219e9b" />
+</Solution>

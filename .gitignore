@@ -1,0 +1,50 @@
+# Visual Studio per-user settings and caches
+.vs/
+*.vcxproj.user
+*.suo
+*.VC.db
+*.VC.opendb
+
+# MSBuild intermediate directory of the project (objects, resources, .tlog)
+MPCHC-Scrobbler/
+
+# Build output directories, anchored to the repository root
+/x64/
+/x86/
+/Win32/
+/ARM64/
+/arm64/
+/Debug/
+/Release/
+
+# Compiler, linker and resource intermediates
+*.aps
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.res
+*.idb
+*.log
+*.tmp
+*.bak
+*.user
+
+# WiX intermediates
+*.wixpdb
+*.wixobj
+
+# Packaging output and staging directories
+/packages/
+/packaging/output/
+/packaging/stage/
+
+# Pinned toolchain downloads (WiX). The fetch script itself stays tracked.
+/tools/wix/
+
+# vcpkg manifest restore
+vcpkg_installed/
+
+# Release matrix build outputs, packaging work directories and distributables
+/artifacts/
