@@ -48,3 +48,8 @@ vcpkg_installed/
 
 # Release matrix build outputs, packaging work directories and distributables
 /artifacts/
+RCa35644
+RCb35644
+
+
+/mpc-src/

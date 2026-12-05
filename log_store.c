@@ -39,7 +39,7 @@ BOOL log_open(void)
 {
     WCHAR dir[MAX_PATH];
     if (storage_data(dir)) return FALSE;
-    if (!CreateDirectoryW(dir, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
+    if (!storage_secure_dir(dir)) return FALSE;
     if (FAILED(StringCchPrintfW(current, MAX_PATH, L"%s\\submit-listens.log", dir)) ||
         FAILED(StringCchPrintfW(archive, MAX_PATH, L"%s\\submit-listens.log.zst", dir)) ||
         FAILED(StringCchPrintfW(staging, MAX_PATH, L"%s\\submit-listens.tmp", dir))) return FALSE;
@@ -121,7 +121,7 @@ static size_t to_utf8(char *dst, size_t cap, const WCHAR *src)
     if (needed <= 0) return 0;
     if ((size_t)needed <= cap) {
         if (!WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)cap, NULL, NULL)) return 0;
-        return strlen(dst);
+        return (size_t)needed - 1;   // needed counts the terminating NUL
     }
     // The line is too long, so keep the longest prefix that fits the budget.
     size_t budget = cap - 1, chars = 0, bytes = 0;

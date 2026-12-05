@@ -203,12 +203,45 @@ BOOL theme_choose(enum ThemeMode mode)
     return TRUE;
 }
 
-INT_PTR theme_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+static const WCHAR dialogFontProperty[] = L"MPCHC.DialogFont";
+
+static BOOL CALLBACK assign_dialog_font(HWND child, LPARAM font)
+{
+    SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+    return TRUE;
+}
+
+static void apply_dialog_font(HWND w, int points)
+{
+    UINT dpi = GetDpiForWindow(w);
+    NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) return;
+    metrics.lfMessageFont.lfHeight = -MulDiv(points, dpi, 72);
+    HFONT fresh = CreateFontIndirectW(&metrics.lfMessageFont);
+    if (!fresh) return;
+    HFONT previous = (HFONT)GetPropW(w, dialogFontProperty);
+    if (!SetPropW(w, dialogFontProperty, fresh)) {
+        DeleteObject(fresh);
+        return;
+    }
+    EnumChildWindows(w, assign_dialog_font, (LPARAM)fresh);
+    if (previous) DeleteObject(previous);
+}
+
+INT_PTR theme_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp, int points)
 {
     if (msg == WM_INITDIALOG) {
+        apply_dialog_font(w, points);
         SetPropW(w,themedWindow,(HANDLE)1);
         apply_dialog(w,0);
+    } else if (msg == WM_DPICHANGED || (msg == WM_SETTINGCHANGE && wp == SPI_SETNONCLIENTMETRICS)) {
+        // Apply after PMv2 has finished resizing the controls and replacing fonts.
+        PostMessageW(w, WM_UI_REFONT, 0, 0);
+    } else if (msg == WM_UI_REFONT) {
+        apply_dialog_font(w, points);
     } else if (msg == WM_NCDESTROY) {
+        HFONT font = (HFONT)RemovePropW(w, dialogFontProperty);
+        if (font) DeleteObject(font);
         RemovePropW(w,themedWindow);
     } else if (theme_dark && (msg == WM_CTLCOLORDLG || msg == WM_CTLCOLORSTATIC ||
                msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORLISTBOX || msg == WM_CTLCOLORBTN)) {

@@ -76,6 +76,9 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <AppVersionArgument Condition="'$(AppVersion)' != ''">-Version "$(AppVersion)"</AppVersionArgument>
+  </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='Win32'">
     <OutDir>$(ProjectDir)x86\$(Configuration)\</OutDir>
   </PropertyGroup>
@@ -88,16 +91,23 @@
       <RuntimeLibrary Condition="'$(Configuration)'=='Release'">MultiThreaded</RuntimeLibrary>
       <RuntimeLibrary Condition="'$(Configuration)'=='Debug'">MultiThreadedDebug</RuntimeLibrary>
       <PreprocessorDefinitions>CJSON_HIDE_SYMBOLS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions></ClCompile>
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <Manifest>
-      <AdditionalManifestFiles>$(ProjectDir)app.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
+      <AdditionalManifestFiles>$(IntDir)versioned.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
     <Link>
       <AdditionalDependencies>winhttp.lib;crypt32.lib;cjson.lib;zstd.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <None Include="vcpkg.json" />
+    <CustomBuild Include="vcpkg.json">
+      <Message>Generating application version resources</Message>
+      <Command>powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)tools\generate-version.ps1" -Manifest "%(FullPath)" -Header "$(IntDir)app_version.h" $(AppVersionArgument)</Command>
+      <AdditionalInputs>$(ProjectDir)tools\generate-version.ps1;$(ProjectDir)tools\resolve-version.ps1;$(ProjectDir)app.manifest;%(AdditionalInputs)</AdditionalInputs>
+      <Outputs>$(IntDir)app_version.h;$(IntDir)versioned.manifest</Outputs>
+    </CustomBuild>
   </ItemGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -180,6 +190,7 @@
     <ClInclude Include="smtc.h" />
     <ClInclude Include="media.h" />
     <ClInclude Include="session.h" />
+    <ClInclude Include="outbox.h" />
     <ClInclude Include="mpcapi.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="MPCHC-Scrobbler.h" />
@@ -197,6 +208,7 @@
     <ClCompile Include="smtc.c" />
     <ClCompile Include="media.c" />
     <ClCompile Include="session.c" />
+    <ClCompile Include="outbox.c" />
     <ClCompile Include="mpcapi.c" />
     <ClCompile Include="MPCHC-Scrobbler.c" />
   </ItemGroup>
@@ -209,11 +221,16 @@
     <Image Include="MPCHC-Scrobbler.ico" />
     <Image Include="small.ico" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="ANALYSIS_SUMMARY.md" />
+    <None Include="CLONE_BUILD_ISSUES.md" />
+    <None Include="QUICK_REFERENCE.md" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgTargetsImported)' != 'true'" />
   <ItemDefinitionGroup>
     <ResourceCompile>
-      <AdditionalIncludeDirectories>$(_ZVcpkgCurrentInstalledDir)share;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(IntDir);$(_ZVcpkgCurrentInstalledDir)share;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
   </ItemDefinitionGroup>
   <ImportGroup Label="ExtensionTargets">

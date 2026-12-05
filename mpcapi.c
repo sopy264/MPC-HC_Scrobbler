@@ -57,7 +57,10 @@ typedef struct Peer
     HWND window;
     DWORD pid;
     WCHAR exe[MAX_PATH];
-    BOOL connected, haveMode;
+    BOOL connected;
+    enum PlayerState wireMode, positionMode;
+    ULONGLONG positionAt, baselineAt;
+    double wirePosition, baselinePosition, observedRate;
     ULONGLONG nextAttempt, priority;
     Song song;
     ListenClock clock;
@@ -252,6 +255,7 @@ static BOOL CALLBACK discover(HWND window, LPARAM unused)
     if (!p)
         return TRUE;
     StringCchCopyW(p->exe, ARRAYSIZE(p->exe), path);
+    p->wireMode = p->positionMode = UNCERTAIN;
     p->window = window;
     GetWindowThreadProcessId(window, &p->pid);
     p->session.pid = p->pid;
@@ -357,6 +361,41 @@ void mpc_enable_apple(BOOL enabled)
     smtc_enable_apple(enabled);
 }
 
+// The regular one-second poll can land anywhere within the displayed second.
+// Recheck the visible player near the next whole second using its last reply.
+#define TIMER_MPC_POSITION 3
+static HWND timedWindow;
+static ULONGLONG timedPositionAt;
+
+static void CALLBACK query_display_position(HWND window, UINT message, UINT_PTR timer, DWORD time)
+{
+    (void)message;
+    (void)time;
+    KillTimer(window, timer);
+    Peer *p = lookup(timedWindow);
+    if (p && p->song.state == PLAYING && IsWindowVisible(host) && !IsIconic(host))
+        mpc_query(p->window, FALSE);
+}
+
+static void schedule_display_position(const Peer *p)
+{
+    if (!p || p->song.state != PLAYING || !p->positionAt || !IsWindowVisible(host) || IsIconic(host)) {
+        if (timedWindow) KillTimer(host, TIMER_MPC_POSITION);
+        timedWindow = NULL;
+        return;
+    }
+    if (timedWindow == p->window && timedPositionAt == p->positionAt) return;
+    double fraction = p->wirePosition - (int)p->wirePosition;
+    double rate = p->observedRate > 0 ? p->observedRate : 1.0;
+    ULONGLONG delay = (ULONGLONG)ceil((1.0 - fraction) * 1000.0 / rate) + 20;
+    ULONGLONG age = GetTickCount64() - p->positionAt;
+    UINT interval = (UINT)max(80ULL, delay > age ? delay - age : 0);
+    if (SetTimer(host, TIMER_MPC_POSITION, interval, query_display_position)) {
+        timedWindow = p->window;
+        timedPositionAt = p->positionAt;
+    }
+}
+
 static void update_presence(void)
 {
     Peer *active = NULL;
@@ -386,6 +425,7 @@ static void update_presence(void)
     Peer *shown = active;
     for (Peer *p = peers; !shown && p; p = p->next)
         if (p->connected) shown = p;
+    schedule_display_position(shown);
     WCHAR text[2048];
     if (shown) {
         const Song *s = &shown->song;
@@ -420,16 +460,68 @@ void mpc_refresh_language(void)
 static void share_receipts(Peer *p)
 {
     for (Peer *other = peers; other; other = other->next) {
-        if (synchronous(p,other) && p->clock.submitted != other->clock.submitted) {
-            Peer *from = p->clock.submitted ? p : other;
+        if (synchronous(p,other) && p->clock.queued != other->clock.queued) {
+            Peer *from = p->clock.queued ? p : other;
             Peer *to = from == p ? other : p;
             lb_share_receipt(&from->clock, &to->clock, &to->session, &to->song);
         }
     }
 }
 
+// Position replies normally arrive once per second. Briefly tolerate delayed
+// polls, but never compare samples across a gap, seek, or track change.
+#define POSITION_MAX_AGE 3500
+
+static void reset_position(Peer *p)
+{
+    p->positionAt = p->baselineAt = 0;
+    p->positionMode = UNCERTAIN;
+    p->observedRate = 0;
+    p->song.position = -1;
+}
+
+static void record_position(Peer *p, double pos, BOOL seek, ULONGLONG now)
+{
+    if (seek || !p->positionAt || now - p->positionAt >= POSITION_MAX_AGE)
+        reset_position(p);
+    if (p->baselineAt && now - p->baselineAt >= 750) {
+        double delta = pos - p->baselinePosition;
+        double elapsed = (now - p->baselineAt) / 1000.0;
+        p->positionMode = delta == 0 ? PAUSED :
+            delta > 0 && delta <= 3 * elapsed + 1 ? PLAYING : UNCERTAIN;
+        p->observedRate = p->positionMode == PLAYING ? max(0.125, delta / elapsed) : 0;
+        p->baselineAt = 0;
+    }
+    if (!p->baselineAt) {
+        p->baselineAt = now;
+        p->baselinePosition = pos;
+    }
+    p->positionAt = now;
+    p->wirePosition = pos;
+}
+
+static void resolve_playback(Peer *p, ULONGLONG now)
+{
+    p->song.state = p->wireMode;
+    if (p->positionAt && now - p->positionAt < POSITION_MAX_AGE) {
+        p->song.position = (int)p->wirePosition;
+        if (p->wireMode == UNCERTAIN) p->song.state = p->positionMode;
+        return;
+    }
+    p->song.position = -1;
+    if (!p->connected || p->wireMode == INACTIVE || !p->song.title[0] || !p->song.artist[0]) return;
+    for (Peer *other = peers; other; other = other->next) {
+        if (other != p && other->connected &&
+            !_wcsicmp(other->song.title,p->song.title) &&
+            (!other->song.artist[0] || !_wcsicmp(other->song.artist,p->song.artist))) return;
+    }
+    enum PlayerState fallback = smtc_player_state(&p->song, p->exe, &p->song.position);
+    if (p->wireMode == UNCERTAIN) p->song.state = fallback;
+}
+
 static void count_peer(Peer *p)
 {
+    resolve_playback(p, GetTickCount64());
     enum MediaKind kind=peer_kind(p);
     Song s = p->song;
     s.state = effective_state(&p->song,kind);
@@ -438,14 +530,21 @@ static void count_peer(Peer *p)
     share_receipts(p);
 }
 
-static BOOL seconds_value(const WCHAR *s, int *out)
+static BOOL seconds_value(const WCHAR *s, double *out)
 {
     WCHAR *end;
     double n = wcstod(s, &end);
     if (s == end || *end || !isfinite(n) || n < 0 || n > INT_MAX)
         return FALSE;
-    *out = (int)n;
+    *out = n;
     return TRUE;
+}
+
+static void start_probe(MediaProbe *probe, const WCHAR *file)
+{
+    media_start(probe,file);
+    if (probe->error == UI_ffprobe_not_found)
+        PostMessageW(host, WM_FFPROBE_NOTICE, probe->error, 0);
 }
 
 // Applies one player reply. Runs on the interface thread only.
@@ -465,7 +564,10 @@ static BOOL apply_payload(HWND sender, DWORD command, const WCHAR *raw)
         WCHAR *end;
         if (!p->nextAttempt || (DWORD)wcstoul(raw, &end, 10) != HandleToUlong(sender) || *end)
             return FALSE;
-        if (!p->connected) p->haveMode = FALSE;
+        if (!p->connected) {
+            reset_position(p);
+            p->wireMode = UNCERTAIN;
+        }
         p->connected = TRUE;
         PostMessageW(host, WM_MPC_QUERY, TRUE, (LPARAM)sender);
     }
@@ -490,22 +592,26 @@ static BOOL apply_payload(HWND sender, DWORD command, const WCHAR *raw)
                 SUCCEEDED(StringCchCopyW(next.artist, ARRAYSIZE(next.artist), parts[1])) &&
                 SUCCEEDED(StringCchCopyW(next.file, ARRAYSIZE(next.file), parts[3])))
             {
-                seconds_value(parts[4], &next.duration);
-                if (!wcscmp(next.file, p->song.file) && !wcscmp(next.title, p->song.title))
-                    next.position = p->song.position;
-                else
+                double duration;
+                if (seconds_value(parts[4], &duration)) next.duration = (int)duration;
+                if (wcscmp(next.file, p->song.file) || wcscmp(next.title, p->song.title) ||
+                    wcscmp(next.artist, p->song.artist)) {
+                    reset_position(p);
                     p->priority = ++order;
+                }
                 if (_wcsicmp(next.file, p->song.file) || (!p->probe.process && !p->probe.error && !p->song.album[0])) {
                     if (!wcsncmp(next.title, L"DVD - ", 6) && !wcschr(next.file, L'\\')) {
                         media_close(&p->probe);
                         p->probe.kind = MEDIA_OTHER;
                         p->probe.error = UI_media_not_audio;
-                    } else media_start(&p->probe, next.file);
+                    } else start_probe(&p->probe, next.file);
                 } else StringCchCopyW(next.album, ARRAYSIZE(next.album), p->song.album);
                 p->song = next;
             }
-            else
-                p->song.state = UNCERTAIN;
+            else {
+                reset_position(p);
+                p->song = (Song){.position = -1, .state = UNCERTAIN};
+            }
         }
         free(copy);
         break;
@@ -515,50 +621,46 @@ static BOOL apply_payload(HWND sender, DWORD command, const WCHAR *raw)
         {
             if (p->song.state != PLAYING)
                 p->priority = ++order;
-            p->song.state = PLAYING;
+            p->wireMode = PLAYING;
         }
         else if (!wcscmp(raw, L"1"))
-            p->song.state = PAUSED;
+            p->wireMode = PAUSED;
         else if (!wcscmp(raw, L"2"))
-            p->song.state = INACTIVE;
+            p->wireMode = INACTIVE;
         else
             break;
-        p->haveMode = TRUE;
         break;
     case LOAD:
-        if (!wcscmp(raw, L"2"))
+        if (!wcscmp(raw, L"2")) {
+            if (p->wireMode == INACTIVE && !p->song.title[0]) p->wireMode = UNCERTAIN;
             PostMessageW(host, WM_MPC_QUERY, TRUE, (LPARAM)sender);
+        }
         else {
+            reset_position(p);
+            p->wireMode = INACTIVE;
             media_close(&p->probe);
             p->song = (Song){.position = -1, .state = INACTIVE};
         }
         break;
     case POSITION:
     case SEEK: {
-        int pos;
+        double pos;
         if (seconds_value(raw, &pos))
-        {
-            // When attaching to already playing instances there may be no initial PLAYMODE.
-            if (f == POSITION && !p->haveMode && p->song.position >= 0 && pos > p->song.position &&
-                pos - p->song.position <= 3 && p->song.state != PLAYING)
-            {
-                p->song.state = PLAYING;
-                p->priority = ++order;
-            }
-            p->song.position = pos;
-        }
+            record_position(p, pos, f == SEEK, GetTickCount64());
+        else
+            reset_position(p);
         break;
     }
     case DISCONNECT:
+        reset_position(p);
         p->connected = FALSE;
         p->nextAttempt = GetTickCount64() + 15000;
-        p->song.state = INACTIVE;
-        p->haveMode = TRUE;
+        p->wireMode = INACTIVE;
         break;
     case END_STREAM:
+        reset_position(p);
         session_close(&p->session, TRUE);
-        p->song.state = INACTIVE;
-        p->haveMode = TRUE;
+        p->wireMode = INACTIVE;
         break;
     default:
         break;
@@ -730,6 +832,9 @@ void mpc_tick(void)
         }
         else if (p->connected)
         {
+            // The player only pushes a position when it seeks, so the current
+            // one is asked for once per tick.
+            mpc_query(p->window, FALSE);
             media_poll(&p->probe, &p->song);
             count_peer(p);
         }
@@ -760,7 +865,7 @@ void mpc_reprobe(void)
         if (!p->song.file[0]) continue;
         media_close(&p->probe);
         p->song.album[0] = 0;
-        media_start(&p->probe, p->song.file);
+        start_probe(&p->probe, p->song.file);
     }
 }
 
@@ -788,7 +893,7 @@ static void launch_player(void)
 
 static INT_PTR CALLBACK details_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-    INT_PTR color = theme_dialog(w,msg,wp,lp);
+    INT_PTR color = theme_dialog(w,msg,wp,lp,10);
     if (color) return color;
     static int fixedWidth, minimumHeight, bottomMargin, buttonOffset;
     static UINT layoutDpi;
@@ -935,6 +1040,8 @@ BOOL mpc_dialog_message(MSG *msg)
 }
 void mpc_shutdown(void)
 {
+    KillTimer(host, TIMER_MPC_POSITION);
+    timedWindow = NULL;
     if (creationHook)
     {
         UnhookWinEvent(creationHook);

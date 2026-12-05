@@ -72,11 +72,9 @@ static BOOL valid_pack(cJSON *json)
            cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(json,"strings"));
 }
 
-static cJSON *read_pack(const WCHAR *name)
+static cJSON *read_bundled_pack(const WCHAR *name)
 {
-    cJSON *json=read_external_pack(name);
-    if (valid_pack(json)) return json;
-    cJSON_Delete(json);
+    cJSON *json=NULL;
     for (size_t i=0;i<ARRAYSIZE(bundled);++i) {
         if (_wcsicmp(name,bundled[i].name)) continue;
         HMODULE module=GetModuleHandleW(NULL);
@@ -106,23 +104,38 @@ static BOOL same_formats(const WCHAR *a,const WCHAR *b)
     }
 }
 
-static BOOL activate(const WCHAR *name)
+// Entries in an external pack override the bundled translation by stable ID.
+static BOOL apply_pack(LanguagePack *pack,cJSON *json)
 {
-    cJSON *json=read_pack(name);
-    if (!json) return FALSE;
+    if (!valid_pack(json)) return FALSE;
     cJSON *strings=cJSON_GetObjectItemCaseSensitive(json,"strings");
-    LanguagePack next={0};
     cJSON *item;
+    BOOL matched=FALSE;
     cJSON_ArrayForEach(item,strings) {
         WCHAR *key=wide(item->string);
         UiString id=key ? find_key(key) : UI_none;
         free(key);
-        if (!id || next.values[id]) continue;
+        if (!id) continue;
         WCHAR *value=wide(cJSON_GetStringValue(item));
-        if (value && *value && same_formats(catalog[id].english,value)) next.values[id]=value;
-        else free(value);
+        if (value && *value && same_formats(catalog[id].english,value)) {
+            free(pack->values[id]);
+            pack->values[id]=value;
+            matched=TRUE;
+        } else free(value);
     }
-    cJSON_Delete(json);
+    return matched;
+}
+
+static BOOL activate(const WCHAR *name)
+{
+    LanguagePack next={0};
+    cJSON *builtin=read_bundled_pack(name);
+    BOOL loaded=apply_pack(&next,builtin);
+    cJSON_Delete(builtin);
+    cJSON *external=read_external_pack(name);
+    BOOL overridden=apply_pack(&next,external);
+    cJSON_Delete(external);
+    if (!loaded && !overridden) return FALSE;
     language_close();
     current=next;
     StringCchCopyW(selected,MAX_PATH,name);
@@ -210,8 +223,9 @@ void language_menu(HWND w)
 
 static void append_language(HMENU popup,const WCHAR *name)
 {
-    cJSON *json=read_pack(name);
-    if (!json) return;
+    cJSON *json=read_bundled_pack(name);
+    if (!json) json=read_external_pack(name);
+    if (!valid_pack(json)) { cJSON_Delete(json); return; }
     WCHAR *label=wide(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(json,"name")));
     if (label && AppendMenuW(popup,MF_STRING|(!_wcsicmp(selected,name)?MF_CHECKED:0),
                              LANGUAGE_FIRST+fileCount,label)) {

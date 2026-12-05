@@ -12,5 +12,6 @@ typedef struct {
 } MediaProbe;
 
 void media_start(MediaProbe *probe, const WCHAR *file);
+UiString media_check_path(const WCHAR *path);
 void media_poll(MediaProbe *probe, Song *song);
 void media_close(MediaProbe *probe);

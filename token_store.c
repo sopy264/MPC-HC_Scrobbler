@@ -63,7 +63,7 @@ DWORD token_save(const WCHAR *token)
     WCHAR directory[MAX_PATH], path[MAX_PATH], temp[MAX_PATH];
     DWORD err = paths(directory, path);
     if (err) return err;
-    if (!CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return GetLastError();
+    if (!storage_secure_dir(directory)) return GetLastError();
     DATA_BLOB plain = {(DWORD)(wcslen(token) * sizeof(WCHAR)), (BYTE *)token}, encrypted = {0};
     if (!plain.cbData) plain.cbData = sizeof(WCHAR);
     if (!CryptProtectData(&plain, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &encrypted))

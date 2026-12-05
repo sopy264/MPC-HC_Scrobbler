@@ -8,6 +8,7 @@ DWORD storage_init(void);
 DWORD storage_data(WCHAR path[MAX_PATH]);
 DWORD storage_temp(WCHAR path[MAX_PATH]);
 LONG setting_read(const WCHAR *name, DWORD type, void *data, DWORD *bytes);
+LONG setting_delete(const WCHAR *name);
 LONG setting_write(const WCHAR *name, DWORD type, const void *data, DWORD bytes);
 
 /* Creates the directory when missing and restricts it to the current user,

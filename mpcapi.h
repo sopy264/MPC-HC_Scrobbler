@@ -1,5 +1,6 @@
 #pragma once
 #include "types.h"
+#define WM_FFPROBE_NOTICE (WM_APP + 48)
 #define WM_MPC_QUERY (WM_APP + 3)
 // Payload handed from the foreign window procedure to the user interface thread.
 #define WM_MPC_PAYLOAD (WM_APP + 11)

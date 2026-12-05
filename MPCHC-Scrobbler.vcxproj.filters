@@ -26,6 +26,7 @@
     <ClInclude Include="smtc.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="media.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="session.h"><Filter>头文件</Filter></ClInclude>
+    <ClInclude Include="outbox.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="mpcapi.h"><Filter>头文件</Filter></ClInclude>
     <ClInclude Include="framework.h">
       <Filter>头文件</Filter>
@@ -51,6 +52,7 @@
     <ClCompile Include="smtc.c"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="media.c"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="session.c"><Filter>源文件</Filter></ClCompile>
+    <ClCompile Include="outbox.c"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="mpcapi.c"><Filter>源文件</Filter></ClCompile>
     <ClCompile Include="MPCHC-Scrobbler.c">
       <Filter>源文件</Filter>

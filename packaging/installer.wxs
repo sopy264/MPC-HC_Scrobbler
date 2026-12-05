@@ -21,14 +21,6 @@
       <Directory Id="LocalAppDataFolder">
         <Directory Id="ProgramsDir" Name="Programs">
           <Directory Id="INSTALLDIR" Name="MPCHC-Scrobbler">
-            <Directory Id="LanguageDir" Name="lang">
-              <Component Id="LanguageFolder" Guid="7B1D9F42-0C6A-4B58-9E3D-2A5F8C41D0E6">
-                <!-- A component below the user profile needs an HKCU key as its key path. -->
-                <RegistryValue Root="HKCU" Key="Software\MPCHC-Scrobbler\Installer" Name="LanguageFolder" Type="integer" Value="1" KeyPath="yes"/>
-                <File Id="LangReadme" Source="$(var.Payload)\lang\README.txt"/>
-                <RemoveFolder Id="RemoveLanguageDir" Directory="LanguageDir" On="uninstall"/>
-              </Component>
-            </Directory>
             <Component Id="Application" Guid="$(var.AppGuid)">
               <RegistryValue Root="HKCU" Key="Software\MPCHC-Scrobbler\Installer" Name="Application" Type="integer" Value="1" KeyPath="yes"/>
               <!-- Create the install folder explicitly with a hardened ACL: the Users group may
@@ -52,14 +44,13 @@
     </Directory>
     <Feature Id="Main" Title="MPCHC-Scrobbler" Level="1">
       <ComponentRef Id="Application"/>
-      <ComponentRef Id="LanguageFolder"/>
     </Feature>
     <UI>
       <UIRef Id="WixUI_Common"/>
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal"/>
-      <TextStyle Id="WixUI_Font_Normal" FaceName="Microsoft YaHei UI" Size="9"/>
-      <TextStyle Id="WixUI_Font_Title" FaceName="Microsoft YaHei UI" Size="9" Bold="yes"/>
-      <TextStyle Id="WixUI_Font_Bigger" FaceName="Microsoft YaHei UI" Size="12"/>
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9"/>
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes"/>
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12"/>
       <DialogRef Id="WelcomeDlg"/>
       <DialogRef Id="VerifyReadyDlg"/>
       <DialogRef Id="MaintenanceWelcomeDlg"/>

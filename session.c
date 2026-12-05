@@ -53,8 +53,8 @@ static BOOL session_dir(void)
         return FALSE;
     }
     BY_HANDLE_FILE_INFORMATION info;
-    BOOL queried = GetFileInformationByHandle(dir, &info) != FALSE;
-    BOOL reparse = queried && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    BOOL queried = GetFileInformationByHandle(dir, &info);
+    BOOL reparse = queried && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
     CloseHandle(dir);
     if (!queried || reparse) {
         directory[0] = 0;
@@ -120,7 +120,7 @@ static void scan(ResumeSession *s, ListenClock *clock, const Song *song, const W
         s->serial = best.serial;
         clock->heard = best.heard;
         clock->started = best.started;
-        clock->submitted = best.queued;
+        clock->queued = best.queued;
         clock->last = *song;
         clock->tick = 0;
     }
@@ -141,42 +141,92 @@ void session_open(ResumeSession *s, ListenClock *clock, const Song *song, const 
     if (file != INVALID_HANDLE_VALUE) s->handle = file;
 }
 
+// The window thread owns the session. Workers receive value snapshots and
+// serialize writes so the preceding slot survives an interrupted flush.
+typedef struct CheckpointWriter {
+    SRWLOCK lock;
+    PTP_WORK work;
+    HANDLE file;
+    DWORD serial;
+    BOOL running, pending;
+    Checkpoint latest;
+} CheckpointWriter;
+
+static void CALLBACK write_checkpoints(PTP_CALLBACK_INSTANCE instance, void *context, PTP_WORK work)
+{
+    (void)instance;
+    (void)work;
+    CheckpointWriter *w = context;
+    AcquireSRWLockExclusive(&w->lock);
+    while (w->pending) {
+        Checkpoint r = w->latest;
+        w->pending = FALSE;
+        ReleaseSRWLockExclusive(&w->lock);
+        r.serial = w->serial + 1;
+        r.checksum = checksum(&r);
+        DWORD bytes;
+        LONG offset = (LONG)(((r.serial - 1) % 2) * sizeof(r));
+        if (SetFilePointer(w->file, offset, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
+            WriteFile(w->file, &r, sizeof(r), &bytes, NULL) && bytes == sizeof(r) && FlushFileBuffers(w->file))
+            w->serial = r.serial;
+        AcquireSRWLockExclusive(&w->lock);
+    }
+    w->running = FALSE;
+    ReleaseSRWLockExclusive(&w->lock);
+}
+
 void session_save(ResumeSession *s, const ListenClock *clock, const WCHAR *user, BOOL force)
 {
     const Song *song = &clock->last;
     if (!s->handle || !clock->started || song->position < 0) return;
     ULONGLONG now = GetTickCount64();
-    if (!force && s->serial && now - s->savedAt < 2000 && s->queued == clock->submitted &&
+    if (!force && s->writer && now - s->savedAt < 2000 && s->queued == clock->queued &&
         abs(song->position - s->savedPosition) <= 3) return;
     // Assign every field so the trailing padding stays deterministic.
     Checkpoint r;
     ZeroMemory(&r, sizeof(r));
     r.version = 1;
-    r.serial = s->serial + 1;
     r.pid = s->pid;
     r.updated = time(NULL);
     r.started = clock->started;
     r.heard = clock->heard;
     r.position = song->position;
     r.duration = song->duration;
-    r.queued = clock->submitted;
+    r.queued = clock->queued;
     ULONGLONG threshold = listen_threshold(r.duration);
     r.remaining = r.heard >= threshold ? 0 : threshold - r.heard;
     if (FAILED(StringCchCopyW(r.user, ARRAYSIZE(r.user), user)) ||
         FAILED(StringCchCopyW(r.file, ARRAYSIZE(r.file), song->file))) return;
-    r.checksum = checksum(&r);
-    DWORD bytes;
-    if (SetFilePointer(s->handle, (LONG)(((r.serial - 1) % 2) * sizeof(r)), NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER &&
-        WriteFile(s->handle, &r, sizeof(r), &bytes, NULL) && bytes == sizeof(r) && FlushFileBuffers(s->handle)) {
-        s->serial = r.serial;
-        s->savedAt = now;
-        s->savedPosition = r.position;
-        s->queued = r.queued;
+    CheckpointWriter *w = s->writer;
+    if (!w) {
+        w = calloc(1, sizeof(*w));
+        if (!w) return;
+        w->work = CreateThreadpoolWork(write_checkpoints, w, NULL);
+        if (!w->work) { free(w); return; }
+        w->file = s->handle;
+        w->serial = s->serial;
+        s->writer = w;
     }
+    AcquireSRWLockExclusive(&w->lock);
+    w->latest = r;
+    w->pending = TRUE;
+    if (!w->running) {
+        w->running = TRUE;
+        SubmitThreadpoolWork(w->work);
+    }
+    ReleaseSRWLockExclusive(&w->lock);
+    s->savedAt = now;
+    s->savedPosition = r.position;
+    s->queued = r.queued;
 }
 
 void session_close(ResumeSession *s, BOOL discard)
 {
+    if (s->writer) {
+        WaitForThreadpoolWorkCallbacks(s->writer->work, FALSE);
+        CloseThreadpoolWork(s->writer->work);
+        free(s->writer);
+    }
     if (s->handle) {
         if (discard) discard_file(s->handle);
         CloseHandle(s->handle);

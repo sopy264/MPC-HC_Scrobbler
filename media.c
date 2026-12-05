@@ -3,6 +3,7 @@
 #include <cjson/cJSON.h>
 #include <strsafe.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <wchar.h>
 
@@ -19,80 +20,119 @@ void media_close(MediaProbe *p)
     *p = (MediaProbe){0};
 }
 
-// Only drive-rooted and UNC paths qualify; a relative setting is ignored.
-static BOOL absolute_path(const WCHAR *path)
+// A path is accepted only when it is rooted on a drive or a UNC share.
+static BOOL rooted_path(const WCHAR *path)
 {
     if (!path[0]) return FALSE;
     if (path[0] == L'\\' && path[1] == L'\\') return TRUE;
     return path[1] == L':' && (path[2] == L'\\' || path[2] == L'/');
 }
 
-// A candidate must be a regular file carrying the MZ header.
-static BOOL usable_binary(const WCHAR *path)
+static BOOL read_at(HANDLE file, LONGLONG offset, void *data, DWORD size)
 {
-    DWORD attributes = GetFileAttributesW(path);
-    if (attributes == INVALID_FILE_ATTRIBUTES) return FALSE;
-    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return FALSE;
-    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) return FALSE;
-    char signature[2];
-    DWORD read = 0;
-    BOOL ok = ReadFile(file, signature, sizeof(signature), &read, NULL) && read == (DWORD)sizeof(signature) &&
-              signature[0] == 'M' && signature[1] == 'Z';
-    CloseHandle(file);
-    return ok;
+    LARGE_INTEGER position;
+    position.QuadPart = offset;
+    DWORD bytes;
+    return SetFilePointerEx(file, position, NULL, FILE_BEGIN) &&
+           ReadFile(file, data, size, &bytes, NULL) && bytes == size;
 }
 
-/* Resolve ffprobe.exe without consulting the ambient PATH.
-   Order: the FfprobePath setting, the EXE directory, then machine-wide Program Files.
-   Returns TRUE and fills out[] when a usable ffprobe.exe was found. */
-static BOOL ffprobe_path(WCHAR *out, size_t chars)
+static BOOL executable_pe(HANDLE file)
 {
-    WCHAR candidate[MAX_PATH], exe[MAX_PATH], root[MAX_PATH];
+    LARGE_INTEGER length;
+    IMAGE_DOS_HEADER dos;
+    if (!GetFileSizeEx(file, &length) || !read_at(file, 0, &dos, sizeof(dos)) ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < (LONG)sizeof(dos)) return FALSE;
 
-    DWORD size = sizeof(candidate);
-    if (setting_read(L"FfprobePath", REG_SZ, candidate, &size) == ERROR_SUCCESS && candidate[0] &&
-        absolute_path(candidate) && usable_binary(candidate))
-        return StringCchCopyW(out, chars, candidate) == S_OK;
+    DWORD signature;
+    IMAGE_FILE_HEADER header;
+    LONGLONG offset = dos.e_lfanew;
+    if (!read_at(file, offset, &signature, sizeof(signature)) || signature != IMAGE_NT_SIGNATURE ||
+        !read_at(file, offset + sizeof(signature), &header, sizeof(header)) ||
+        !(header.Characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) || (header.Characteristics & IMAGE_FILE_DLL) ||
+        !header.NumberOfSections || header.NumberOfSections > 96) return FALSE;
 
-    DWORD length = GetModuleFileNameW(NULL, exe, ARRAYSIZE(exe));
-    if (length && length < ARRAYSIZE(exe)) {
-        WCHAR *end = wcsrchr(exe, L'\\');
-        if (end) {
-            end[1] = 0;
-            if (SUCCEEDED(StringCchPrintfW(candidate, ARRAYSIZE(candidate), L"%sffprobe.exe", exe)) &&
-                usable_binary(candidate))
-                return StringCchCopyW(out, chars, candidate) == S_OK;
+    offset += sizeof(signature) + sizeof(header);
+    WORD magic;
+    if (!read_at(file, offset, &magic, sizeof(magic))) return FALSE;
+    size_t minimum;
+    if (magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) minimum = offsetof(IMAGE_OPTIONAL_HEADER32, DataDirectory);
+    else if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) minimum = offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory);
+    else return FALSE;
+    return header.SizeOfOptionalHeader >= minimum &&
+           offset + header.SizeOfOptionalHeader + (LONGLONG)header.NumberOfSections * sizeof(IMAGE_SECTION_HEADER)
+               <= length.QuadPart;
+}
+
+static HANDLE open_probe(const WCHAR *path, WCHAR resolved[1024])
+{
+    if (!rooted_path(path)) return NULL;
+    HANDLE file=CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,NULL,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,NULL);
+    if (file==INVALID_HANDLE_VALUE) return NULL;
+    BY_HANDLE_FILE_INFORMATION info;
+    DWORD length=GetFinalPathNameByHandleW(file,resolved,1024,FILE_NAME_NORMALIZED);
+    const WCHAR *name=length && length<1024 ? wcsrchr(resolved,L'\\') : NULL;
+    if (name && !_wcsicmp(name+1,L"ffprobe.exe") && GetFileInformationByHandle(file,&info) &&
+        !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && executable_pe(file)) return file;
+    CloseHandle(file);
+    return NULL;
+}
+
+// Validates a path the user picked. UI_ffprobe_invalid_path means the file is
+// not a usable ffprobe.exe, as opposed to UI_ffprobe_not_found which means no
+// probe program could be located at all.
+UiString media_check_path(const WCHAR *path)
+{
+    WCHAR resolved[1024];
+    HANDLE file=open_probe(path,resolved);
+    if (!file) return UI_ffprobe_invalid_path;
+    CloseHandle(file);
+    return UI_none;
+}
+
+static HANDLE ffprobe_path(WCHAR resolved[1024])
+{
+    WCHAR path[MAX_PATH];
+    DWORD size=sizeof(path);
+    if (setting_read(L"FfprobePath",REG_SZ,path,&size)==ERROR_SUCCESS && path[0])
+        return open_probe(path,resolved);
+
+    WCHAR *paths=NULL;
+    size_t chars;
+    if (_wdupenv_s(&paths,&chars,L"PATH") || !paths) return NULL;
+    HANDLE file=NULL;
+    WCHAR *context=NULL;
+    for (WCHAR *dir=wcstok_s(paths,L";",&context); dir; dir=wcstok_s(NULL,L";",&context)) {
+        size_t n=wcslen(dir);
+        if (n>=2 && dir[0]==L'"' && dir[n-1]==L'"') { dir[n-1]=0; ++dir; }
+        // Only drive rooted entries are considered; a network share on the path
+        // would make the probe depend on a remote file system.
+        if (!rooted_path(dir) || dir[1]!=L':') continue;
+        if (SUCCEEDED(StringCchPrintfW(path,ARRAYSIZE(path),L"%s\\ffprobe.exe",dir))) {
+            file=open_probe(path,resolved);
+            if (file) break;
         }
     }
-
-    static const WCHAR *roots[] = {L"ProgramFiles", L"ProgramFiles(x86)"};
-    for (size_t i = 0; i < ARRAYSIZE(roots); ++i) {
-        DWORD n = GetEnvironmentVariableW(roots[i], root, ARRAYSIZE(root));
-        if (!n || n >= ARRAYSIZE(root)) continue;
-        if (FAILED(StringCchPrintfW(candidate, ARRAYSIZE(candidate), L"%s\\ffmpeg\\bin\\ffprobe.exe", root)))
-            continue;
-        if (usable_binary(candidate)) return StringCchCopyW(out, chars, candidate) == S_OK;
-    }
-    return FALSE;
+    free(paths);
+    return file;
 }
 
 void media_start(MediaProbe *p, const WCHAR *file)
 {
     media_close(p);
     p->error = UI_media_read_failed;
-    size_t length = wcslen(file);
-    if (!length || wcschr(file, L'"') ||
-        !((length >= 3 && file[1] == L':' && file[2] == L'\\') ||
-          (length >= 2 && !wcsncmp(file, L"\\\\", 2)))) return;
+    // The path is quoted into the ffprobe command line, so a quote in it would
+    // break out of the argument.
+    if (!rooted_path(file) || wcschr(file, L'"')) return;
     WCHAR exe[1024], temp[MAX_PATH], command[4096];
-    if (!ffprobe_path(exe, ARRAYSIZE(exe))) { p->error = UI_ffprobe_not_found; return; }
-    if (storage_temp(temp) || !GetTempFileNameW(temp, L"mpc", 0, p->output)) return;
+    HANDLE executable=ffprobe_path(exe);
+    if (!executable) { p->error=UI_ffprobe_not_found; return; }
+    if (storage_temp(temp) || !GetTempFileNameW(temp, L"mpc", 0, p->output)) { CloseHandle(executable); return; }
     if (FAILED(StringCchPrintfW(command, ARRAYSIZE(command),
         L"ffprobe -v error -protocol_whitelist file -show_entries "
         L"stream=codec_type:stream_disposition=attached_pic,timed_thumbnails,still_image:"
         L"format_tags=album:stream_tags=album -of json -o \"%s\" -i \"%s\"", p->output, file))) {
+        CloseHandle(executable);
         DeleteFileW(p->output);
         p->output[0] = 0;
         return;
@@ -108,6 +148,7 @@ void media_start(MediaProbe *p, const WCHAR *file)
         DeleteFileW(p->output);
         p->output[0] = 0;
     }
+    CloseHandle(executable);
 }
 
 static const char *album_tag(cJSON *section)

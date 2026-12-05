@@ -21,6 +21,8 @@ typedef __FIReference_1_Windows__CMedia__CMediaPlaybackType PlaybackType;
 typedef struct {
     WCHAR title[512], artist[512], player[MAX_PATH];
     enum MediaKind kind;
+    enum PlayerState state;
+    int position;
 } Entry;
 
 static SRWLOCK lock = SRWLOCK_INIT;
@@ -192,7 +194,7 @@ static BOOL read_entry(Session *session, HSTRING id, Entry *entry)
     Properties *props = NULL;
     PlaybackType *type = NULL;
     BOOL ok = FALSE;
-    *entry = (Entry){0};
+    *entry = (Entry){.state=UNCERTAIN, .position=-1};
     if (player_id(id,entry) &&
         SUCCEEDED(session->lpVtbl->TryGetMediaPropertiesAsync(session,&request)) &&
         completed((IUnknown *)request) && SUCCEEDED(request->lpVtbl->GetResults(request,&props)) && props &&
@@ -207,13 +209,35 @@ static BOOL read_entry(Session *session, HSTRING id, Entry *entry)
             type->lpVtbl->Release(type);
             type = NULL;
         }
-        if (value == MediaPlaybackType_Unknown) {
-            __x_ABI_CWindows_CMedia_CControl_CIGlobalSystemMediaTransportControlsSessionPlaybackInfo *info = NULL;
-            if (SUCCEEDED(session->lpVtbl->GetPlaybackInfo(session,&info)) && info) {
-                if (SUCCEEDED(info->lpVtbl->get_PlaybackType(info,&type)) && type)
+        // Cache this session alongside the API polls for gaps in position replies.
+        __x_ABI_CWindows_CMedia_CControl_CIGlobalSystemMediaTransportControlsSessionPlaybackInfo *info = NULL;
+        if (SUCCEEDED(session->lpVtbl->GetPlaybackInfo(session,&info)) && info) {
+            if (value == MediaPlaybackType_Unknown) {
+                if (SUCCEEDED(info->lpVtbl->get_PlaybackType(info,&type)) && type) {
                     type->lpVtbl->get_Value(type,&value);
-                info->lpVtbl->Release(info);
+                    type->lpVtbl->Release(type);
+                    type = NULL;
+                }
             }
+            enum __x_ABI_CWindows_CMedia_CControl_CGlobalSystemMediaTransportControlsSessionPlaybackStatus status;
+            if (SUCCEEDED(info->lpVtbl->get_PlaybackStatus(info,&status))) {
+                if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus_Playing) entry->state = PLAYING;
+                else if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus_Paused) entry->state = PAUSED;
+                // A stopped or closed session says nothing about an instance
+                // that only the player knows about, so the state stays unknown
+                // and the player keeps the last word.
+            }
+            info->lpVtbl->Release(info);
+        }
+        __x_ABI_CWindows_CMedia_CControl_CIGlobalSystemMediaTransportControlsSessionTimelineProperties *timeline = NULL;
+        if (SUCCEEDED(session->lpVtbl->GetTimelineProperties(session,&timeline)) && timeline) {
+            __x_ABI_CWindows_CFoundation_CTimeSpan start, end, pos;
+            if (SUCCEEDED(timeline->lpVtbl->get_StartTime(timeline,&start)) && start.Duration >= 0 &&
+                SUCCEEDED(timeline->lpVtbl->get_EndTime(timeline,&end)) && end.Duration > start.Duration &&
+                SUCCEEDED(timeline->lpVtbl->get_Position(timeline,&pos)) &&
+                pos.Duration >= start.Duration && pos.Duration <= end.Duration)
+                entry->position = (int)min(INT_MAX,(pos.Duration-start.Duration)/10000000);
+            timeline->lpVtbl->Release(timeline);
         }
         if (value == MediaPlaybackType_Music) entry->kind = MEDIA_AUDIO;
         if (value == MediaPlaybackType_Video || value == MediaPlaybackType_Image) entry->kind = MEDIA_OTHER;
@@ -336,6 +360,32 @@ enum MediaKind smtc_match(const Song *song, const WCHAR *exe, WCHAR matchedArtis
     return result;
 }
 
+// A fallback must identify one session, including its artist. An incomplete
+// matching candidate makes the source ambiguous.
+enum PlayerState smtc_player_state(const Song *song, const WCHAR *exe, int *position)
+{
+    enum PlayerState result = UNCERTAIN;
+    *position = -1;
+    AcquireSRWLockShared(&lock);
+    if (song->title[0] && song->artist[0] && GetTickCount64()-updated<5000) {
+        BOOL found = FALSE;
+        for (UINT32 i=0; i<entryCount; ++i) {
+            const Entry *e = &entries[i];
+            if (!smtc_player_matches(e->player,exe) || _wcsicmp(e->title,song->title) ||
+                (e->artist[0] && _wcsicmp(e->artist,song->artist))) continue;
+            if (found || !e->artist[0] || e->state == UNCERTAIN) {
+                result = UNCERTAIN;
+                *position = -1;
+                break;
+            }
+            found = TRUE;
+            result = e->state;
+            *position = e->position;
+        }
+    }
+    ReleaseSRWLockShared(&lock);
+    return result;
+}
 void smtc_close(void)
 {
     if (thread) {

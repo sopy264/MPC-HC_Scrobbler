@@ -22,8 +22,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $root = $PSScriptRoot
-if (!$Version) { $Version = (Get-Content -Raw -LiteralPath "$root/vcpkg.json" | ConvertFrom-Json).'version-string' }
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must use major.minor.build." }
+$Version = & "$root/tools/resolve-version.ps1" -Manifest "$root/vcpkg.json" -Version $Version
 
 $targets = @($Architecture | ForEach-Object { if ($_ -eq "x86_64") { "x64" } else { $_.ToLowerInvariant() } } | Select-Object -Unique)
 $platforms = @{ x86 = "x86"; x64 = "x64"; arm64 = "ARM64" }
@@ -40,7 +39,20 @@ $vsArgs = @("-latest", "-products", "*", "-requires") + $requires
 
 $installation = & $vswhere @vsArgs -format value -property installationPath | Select-Object -First 1
 if (!$installation) {
-    throw "Visual Studio with the required C++ components was not found ($($requires -join ', ')). Install the Desktop development with C++ workload."
+    $baseInstallation = & $vswhere -latest -products "*" -format value -property installationPath | Select-Object -First 1
+    if ($targets -contains "arm64" -and $baseInstallation) {
+        $errorMsg = "Visual Studio was found, but the required ARM64 build tools are not installed.`n"
+        $errorMsg += "To add ARM64 support:`n"
+        $errorMsg += "1. Open Visual Studio Installer`n"
+        $errorMsg += "2. Click Modify on your Visual Studio installation`n"
+        $errorMsg += "3. Go to Individual components`n"
+        $errorMsg += "4. Search for 'ARM64' and select 'MSVC v145 - VS 2026 ARM64/ARM64EC build tools'`n"
+        $errorMsg += "5. Click Modify to install the component`n"
+        $errorMsg += "`nOr skip ARM64 by running: .\build-releases.ps1 -Architecture x86 -Architecture x64"
+        throw $errorMsg
+    } else {
+        throw "Visual Studio with the required C++ components was not found ($($requires -join ', ')). Install the Desktop development with C++ workload."
+    }
 }
 Write-Host "Visual Studio: $installation"
 
@@ -60,7 +72,7 @@ foreach ($arch in $targets) {
     $bin = Join-Path $work "$arch/bin"
     $obj = Join-Path $work "$arch/obj"
     Write-Host "Building $Configuration for $arch"
-    & $msbuild "$root/MPCHC-Scrobbler.slnx" /m /nologo /v:minimal "/p:Configuration=$Configuration" "/p:Platform=$($platforms[$arch])" "/p:OutDir=$bin/" "/p:IntDir=$obj/"
+    & $msbuild "$root/MPCHC-Scrobbler.slnx" /m /nologo /v:minimal "/p:AppVersion=$Version" "/p:Configuration=$Configuration" "/p:Platform=$($platforms[$arch])" "/p:OutDir=$bin/" "/p:IntDir=$obj/"
     if ($LASTEXITCODE -ne 0) { throw "MSBuild failed for $arch ($LASTEXITCODE)." }
 
     & "$root/packaging/build.ps1" -Architecture $arch -Version $Version -Configuration $Configuration -ReleaseDir $bin -OutputDir $output -WixBin $WixBin -AllowUnverifiedWix:$AllowUnverifiedWix

@@ -1,12 +1,15 @@
-﻿#include "language.h"
+#include "language.h"
 #include "listenbrainz.h"
 #include "session.h"
+#include "outbox.h"
+#include "app_version.h"
 #include <winhttp.h>
 #include "log_store.h"
 #include "token_store.h"
 #include <strsafe.h>
 #include <time.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <wchar.h>
 #include <cjson/cJSON.h>
 
@@ -18,6 +21,9 @@ typedef struct Job {
     Song song;
     time_t start;
     LONG revision;
+    HANDLE record;
+    ULONGLONG due;
+    DWORD backoff;
     WCHAR token[129];
 } Job;
 
@@ -38,7 +44,7 @@ static BOOL enabled, checking;
 
 static ULONGLONG noticeUntil;
 static WCHAR accountName[128];
-static LONG generation, presenceRevision;
+static LONG generation, presenceRevision, validationRevision;
 
 static void record_submit(const Job *job, DWORD code)
 {
@@ -68,7 +74,18 @@ static void status(StatusText text)
     PostMessageW(owner, WM_LB_STATUS, 0, 0);
 }
 
-static BOOL queue_job(enum Action action, const Song *song, time_t start, const WCHAR *specificToken)
+static void append_job(Job *job)
+{
+    AcquireSRWLockExclusive(&lock);
+    job->next = NULL;
+    if (tail) tail->next = job;
+    else head = job;
+    tail = job;
+    ReleaseSRWLockExclusive(&lock);
+    SetEvent(wake);
+}
+
+static BOOL queue_job(enum Action action, const Song *song, time_t start, const WCHAR *specificToken, HANDLE record)
 {
     Job *job = calloc(1, sizeof(*job));
     if (!job) { status((StatusText){.key=UI_network_out_of_memory}); return FALSE; }
@@ -79,23 +96,54 @@ static BOOL queue_job(enum Action action, const Song *song, time_t start, const 
     job->start = start;
     AcquireSRWLockExclusive(&lock);
     StringCchCopyW(job->token, ARRAYSIZE(job->token), specificToken ? specificToken : credential);
-    if (tail) tail->next = job;
-    else head = job;
-    tail = job;
     ReleaseSRWLockExclusive(&lock);
-    SetEvent(wake);
+    if (action == VALIDATE) job->revision = InterlockedIncrement(&validationRevision);
+    if (action == SINGLE) {
+        job->record = record ? record : outbox_save(accountName, song, start);
+        if (!job->record) {
+            SecureZeroMemory(job->token, sizeof(job->token));
+            free(job);
+            status((StatusText){.key=UI_outbox_failed});
+            return FALSE;
+        }
+    }
+    job->backoff = 2;
+    append_job(job);
     return TRUE;
 }
 
 static BOOL enqueue(enum Action action, const Song *song, time_t start)
 {
-    return queue_job(action, song, start, NULL);
+    return queue_job(action, song, start, NULL, NULL);
+}
+
+static BOOL recover_job(HANDLE record, const Song *song, int64_t start, const WCHAR *token)
+{
+    return queue_job(SINGLE, song, (time_t)start, token, record);
 }
 
 static void free_job(Job *job)
 {
+    if (job->record) CloseHandle(job->record);
     SecureZeroMemory(job->token, sizeof(job->token));
     free(job);
+}
+
+// Called under the queue lock, between network requests or on account removal.
+static void release_singles(void)
+{
+    Job **link = &head;
+    tail = NULL;
+    while (*link) {
+        Job *j = *link;
+        if (j->action == SINGLE) {
+            *link = j->next;
+            free_job(j);
+        } else {
+            tail = j;
+            link = &j->next;
+        }
+    }
 }
 
 static void advance(ListenClock *c, ULONGLONG now)
@@ -104,8 +152,8 @@ static void advance(ListenClock *c, ULONGLONG now)
     if (last->state == PLAYING && c->tick && now >= c->tick && now - c->tick <= 5000) {
         c->heard += now - c->tick;
         ULONGLONG threshold = listen_threshold(last->duration);
-        if (!c->submitted && c->heard >= threshold)
-            c->submitted = enqueue(SINGLE, last, (time_t)c->started);
+        if (!c->queued && c->heard >= threshold)
+            c->queued = enqueue(SINGLE, last, (time_t)c->started);
     }
     c->tick = 0;
 }
@@ -137,7 +185,7 @@ static void track(ListenClock *c, const Song *song, ULONGLONG now, time_t utc)
     if (!same || song->state == INACTIVE) {
         c->heard = 0;
         c->started = 0;
-        c->submitted = FALSE;
+        c->queued = FALSE;
     }
     if (!c->started && song->state == PLAYING) c->started = utc;
     c->last = *song;
@@ -185,11 +233,11 @@ void lb_share_receipt(const ListenClock *from, ListenClock *to, ResumeSession *s
 {
     AcquireSRWLockShared(&accountLock);
     if (generation && from->account == generation && to->account == generation &&
-        from->started && to->started && from->submitted && !to->submitted &&
+        from->started && to->started && from->queued && !to->queued &&
         !_wcsicmp(from->last.file,song->file) && !_wcsicmp(to->last.file,song->file) &&
         !_wcsicmp(from->last.title,song->title) && !_wcsicmp(to->last.title,song->title) &&
         !_wcsicmp(from->last.artist,song->artist) && !_wcsicmp(to->last.artist,song->artist)) {
-        to->submitted = TRUE;
+        to->queued = TRUE;
         session_save(session,to,accountName,TRUE);
     }
     ReleaseSRWLockShared(&accountLock);
@@ -309,6 +357,7 @@ static void validated(Response *r, const WCHAR *candidate)
         int written = MultiByteToWideChar(CP_UTF8, 0, user, -1, name, ARRAYSIZE(name));
         if (written <= 0) name[0] = 0;
     }
+    valid = valid && name[0];
     text.key = valid ? UI_verified_mpc : UI_verification_failed;
     StringCchCopyW(text.argument, ARRAYSIZE(text.argument), name);
     text.code = r->code;
@@ -322,6 +371,7 @@ static void validated(Response *r, const WCHAR *candidate)
         text.suffix = UI_token_save_warning;
     checking = FALSE;
     if (valid && (!enabled || wcscmp(credential, candidate))) {
+        release_singles();
         StringCchCopyW(accountName, ARRAYSIZE(accountName), name);
 
         StringCchCopyW(previous, ARRAYSIZE(previous), credential);
@@ -341,76 +391,116 @@ static void validated(Response *r, const WCHAR *candidate)
         message = text;
     }
     ReleaseSRWLockExclusive(&lock);
-    if (previous[0]) queue_job(CLEAR, NULL, 0, previous);
+    if (previous[0]) queue_job(CLEAR, NULL, 0, previous, NULL);
     ReleaseSRWLockExclusive(&accountLock);
+    if (valid && !outbox_recover(name, candidate, recover_job))
+        status((StatusText){.key=UI_outbox_failed});
     SecureZeroMemory(previous, sizeof(previous));
     PostMessageW(owner, WM_LB_STATUS, 0, 0);
+}
+
+// A job's retry delay is private. Only the server rate limit and the
+// minimum request interval apply to other jobs.
+static Job *take_ready(ULONGLONG now, ULONGLONG nextCall, DWORD *timeout)
+{
+    Job *best = NULL, *before = NULL, *prev = NULL;
+    ULONGLONG first = ULLONG_MAX;
+    AcquireSRWLockExclusive(&lock);
+    for (Job *j = head; j; prev = j, j = j->next) {
+        ULONGLONG due = max(nextCall, j->due);
+        first = min(first, due);
+        if (due <= now && (!best || j->action == VALIDATE)) {
+            best = j;
+            before = prev;
+            if (j->action == VALIDATE) break;
+        }
+    }
+    if (best) {
+        if (before) before->next = best->next;
+        else head = best->next;
+        if (tail == best) tail = before;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    *timeout = first == ULLONG_MAX ? INFINITE : first <= now ? 0 : (DWORD)min(first - now, MAXDWORD-1);
+    return best;
+}
+
+static void retry_later(Job *j)
+{
+    j->due = GetTickCount64() + 1000ULL * j->backoff;
+    j->backoff = min(j->backoff * 2, 60);
+    append_job(j);
 }
 
 static DWORD WINAPI network(void *unused)
 {
     (void)unused;
-    HINTERNET http = WinHttpOpen(L"MPCHC-Scrobbler/0.1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-        NULL, NULL, 0);
-    HINTERNET conn = NULL;
-    if (http) {
-        WinHttpSetTimeouts(http, 4000, 4000, 5000, 5000);
-        conn = WinHttpConnect(http, L"api.listenbrainz.org", INTERNET_DEFAULT_HTTPS_PORT, 0);
-    }
+    HINTERNET http = NULL, conn = NULL;
     HANDLE events[] = {shutdownEvent, wake};
     ULONGLONG nextCall = 0;
     Response res;
     WCHAR remoteToken[129] = L"";
     for (;;) {
         if (WaitForSingleObject(shutdownEvent, 0) == WAIT_OBJECT_0) break;
-        AcquireSRWLockExclusive(&lock);
-        Job *j = head;
-        if (j) { head = j->next; if (!head) tail = NULL; }
-        ReleaseSRWLockExclusive(&lock);
-        if (!j) { WaitForMultipleObjects(2, events, FALSE, INFINITE); continue; }
-        DWORD backoff = 2;
-        for (;;) {
-            ULONGLONG now = GetTickCount64();
-            if (now < nextCall) {
-                // The wait ends early when the client stops, and restarts when
-                // a new job arrives so the queue keeps moving.
-                ULONGLONG remaining = nextCall - now;
-                DWORD timeout = remaining > 0xFFFFFFFEull ? INFINITE : (DWORD)remaining;
-                DWORD result = WaitForMultipleObjects(2, events, FALSE, timeout);
-                if (result == WAIT_OBJECT_0) break;
-                if (result == WAIT_OBJECT_0 + 1) continue;
-                if (result == WAIT_FAILED) break;
-            }
-            if (j->revision && j->revision != InterlockedCompareExchange(&presenceRevision, 0, 0)) break;
-            ZeroMemory(&res, sizeof(res));
-            if (j->action == NOW) StringCchCopyW(remoteToken, ARRAYSIZE(remoteToken), j->token);
-            if (conn) request(conn, j, &res);
-            record_submit(j, res.code);
-            DWORD delay = res.wait < 1 ? 1 : (res.wait > 3600 ? 3600 : res.wait);
-            nextCall = GetTickCount64() + delay * 1000ULL;
-            if (j->action == VALIDATE) { validated(&res, j->token); break; }
-            if (res.code == 200 || (j->action == CLEAR && res.code == 404)) {
-                if (j->action == CLEAR && !wcscmp(remoteToken, j->token)) SecureZeroMemory(remoteToken, sizeof(remoteToken));
-                AcquireSRWLockExclusive(&lock);
-                if (enabled && !wcscmp(credential, j->token)) {
-                    if (j->action == SINGLE || j->revision == InterlockedCompareExchange(&presenceRevision, 0, 0)) {
-                        message = (StatusText){.key=j->action == SINGLE ? UI_listen_submitted :
-                            j->action == NOW ? UI_now_playing_submitted : UI_now_playing_cleared};
-                        StringCchCopyW(message.argument, ARRAYSIZE(message.argument), j->song.title);
-                    }
-                }
-                ReleaseSRWLockExclusive(&lock);
-                PostMessageW(owner, WM_LB_STATUS, 0, 0);
-                break;
-            }
-            BOOL retry = !res.code || res.code == 429 || res.code >= 500;
-            const WCHAR *kind = j->action == SINGLE ? L"single" : j->action == NOW ? L"playing_now" : L"playing-now/delete";
-            status((StatusText){.key=retry ? UI_submission_retry : UI_submission_failed,
-                                .prefix=kind, .code=res.code});
-            if (!retry) break;
-            nextCall = max(nextCall, GetTickCount64() + backoff * 1000ULL);
-            backoff = min(backoff * 2, 60);
+        DWORD timeout;
+        Job *j = take_ready(GetTickCount64(), nextCall, &timeout);
+        if (!j) { WaitForMultipleObjects(2, events, FALSE, timeout); continue; }
+        if (j->action == VALIDATE) {
+            AcquireSRWLockExclusive(&lock);
+            BOOL current = j->revision == validationRevision;
+            if (current) checking = TRUE;
+            ReleaseSRWLockExclusive(&lock);
+            if (!current) { free_job(j); continue; }
+        } else if (j->record) {
+            // A logout can race a recovery scan or an in-flight retry. Releasing
+            // the claim keeps the listen available for its account's next login.
+            AcquireSRWLockShared(&lock);
+            BOOL current = enabled && !wcscmp(credential, j->token);
+            ReleaseSRWLockShared(&lock);
+            if (!current) { free_job(j); continue; }
+        } else if (j->revision && j->revision != InterlockedCompareExchange(&presenceRevision, 0, 0)) {
+            free_job(j);
+            continue;
         }
+        if (!http) {
+            http = WinHttpOpen(L"MPCHC-Scrobbler/" TEXT(APP_VERSION_TEXT), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, NULL, NULL, 0);
+            if (http) WinHttpSetTimeouts(http, 4000, 4000, 5000, 5000);
+        }
+        if (http && !conn) conn = WinHttpConnect(http, L"api.listenbrainz.org", INTERNET_DEFAULT_HTTPS_PORT, 0);
+        ZeroMemory(&res, sizeof(res));
+        if (j->action == NOW) StringCchCopyW(remoteToken, ARRAYSIZE(remoteToken), j->token);
+        if (conn) request(conn, j, &res);
+        record_submit(j, res.code);
+        DWORD delay = res.wait < 1 ? 1 : res.wait;
+        nextCall = GetTickCount64() + delay * 1000ULL;
+        BOOL retry = !res.code || res.code == 408 || res.code == 429 || res.code >= 500;
+        if (j->action == VALIDATE) {
+            validated(&res, j->token);
+            if (retry) retry_later(j);
+            else free_job(j);
+            continue;
+        }
+        if (res.code == 200 || (j->action == CLEAR && res.code == 404)) {
+            BOOL acknowledged = !j->record || outbox_ack(j->record);
+            if (j->action == CLEAR && !wcscmp(remoteToken, j->token)) SecureZeroMemory(remoteToken, sizeof(remoteToken));
+            AcquireSRWLockExclusive(&lock);
+            if (enabled && !wcscmp(credential, j->token)) {
+                if (j->action == SINGLE || j->revision == InterlockedCompareExchange(&presenceRevision, 0, 0)) {
+                    message = (StatusText){.key=j->action == SINGLE ? UI_listen_submitted :
+                        j->action == NOW ? UI_now_playing_submitted : UI_now_playing_cleared};
+                    StringCchCopyW(message.argument, ARRAYSIZE(message.argument), j->song.title);
+                }
+            }
+            ReleaseSRWLockExclusive(&lock);
+            PostMessageW(owner, WM_LB_STATUS, 0, 0);
+            if (!acknowledged) status((StatusText){.key=UI_outbox_failed});
+            free_job(j);
+            continue;
+        }
+        const WCHAR *kind = j->action == SINGLE ? L"single" : j->action == NOW ? L"playing_now" : L"playing-now/delete";
+        status((StatusText){.key=retry ? UI_submission_retry : UI_submission_failed,
+                            .prefix=kind, .code=res.code});
+        if (retry) { retry_later(j); continue; }
         free_job(j);
     }
     if (remoteToken[0] && conn) {
@@ -453,7 +543,7 @@ void lb_validate(const WCHAR *token)
     checking = TRUE;
     ReleaseSRWLockExclusive(&lock);
     status((StatusText){.key=UI_token_verifying});
-    if (!queue_job(VALIDATE, NULL, 0, token)) {
+    if (!queue_job(VALIDATE, NULL, 0, token, NULL)) {
         AcquireSRWLockExclusive(&lock);
         checking = FALSE;
         ReleaseSRWLockExclusive(&lock);
@@ -465,6 +555,8 @@ void lb_token_cleared(void)
     WCHAR previous[129];
     AcquireSRWLockExclusive(&lock);
     if (checking) { ReleaseSRWLockExclusive(&lock); return; }
+    InterlockedIncrement(&validationRevision);
+    release_singles();
     DWORD err = token_forget();
     StringCchCopyW(previous, ARRAYSIZE(previous), credential);
     SecureZeroMemory(credential, sizeof(credential));
@@ -473,7 +565,7 @@ void lb_token_cleared(void)
     InterlockedExchange(&generation, 0);
     InterlockedIncrement(&presenceRevision);
     ReleaseSRWLockExclusive(&lock);
-    if (previous[0]) queue_job(CLEAR, NULL, 0, previous);
+    if (previous[0]) queue_job(CLEAR, NULL, 0, previous, NULL);
     SecureZeroMemory(previous, sizeof(previous));
     status((StatusText){.key=err ? UI_token_delete_failed : UI_token_removed});
 }

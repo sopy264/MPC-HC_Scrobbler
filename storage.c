@@ -31,7 +31,7 @@ static BOOL user_sid(WCHAR *text, size_t cap)
             if (GetTokenInformation(token, TokenUser, user, size, &size)) {
                 LPWSTR sid = NULL;
                 if (ConvertSidToStringSidW(user->User.Sid, &sid)) {
-                    ok = SUCCEEDED(StringCchCopyW(text, cap, sid)) ? TRUE : FALSE;
+                    ok = SUCCEEDED(StringCchCopyW(text, cap, sid));
                     LocalFree(sid);
                 }
             }
@@ -51,7 +51,7 @@ static BOOL ace_list(WCHAR *text, size_t cap, BOOL inherit)
     HRESULT hr = inherit
         ? StringCchPrintfW(text, cap, L"(A;OICI;FA;;;%s)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", sid)
         : StringCchPrintfW(text, cap, L"(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;BA)", sid);
-    return SUCCEEDED(hr) ? TRUE : FALSE;
+    return SUCCEEDED(hr);
 }
 
 // A self-relative descriptor that carries the given entries and is protected
@@ -242,4 +242,12 @@ LONG setting_write(const WCHAR *name, DWORD type, const void *data, DWORD bytes)
     BOOL ok = type == REG_SZ ? WritePrivateProfileStringW(L"Settings",name,data,preferences) :
         WritePrivateProfileStructW(L"Settings",name,(void *)data,bytes,preferences);
     return ok ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+}
+
+LONG setting_delete(const WCHAR *name)
+{
+    if (portable[0])
+        return WritePrivateProfileStringW(L"Settings",name,NULL,preferences) ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
+    LONG err=RegDeleteKeyValueW(HKEY_CURRENT_USER,registry,name);
+    return err==ERROR_FILE_NOT_FOUND || err==ERROR_PATH_NOT_FOUND ? ERROR_SUCCESS : err;
 }

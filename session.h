@@ -3,6 +3,7 @@
 
 typedef struct ResumeSession {
     HANDLE handle;
+    struct CheckpointWriter *writer;
     DWORD pid, serial;
     int savedPosition;
     BOOL queued;

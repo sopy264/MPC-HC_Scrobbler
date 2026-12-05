@@ -5,10 +5,16 @@
 //
 
 #include "framework.h"
+#include "app_version.h"
 #include <wchar.h>
 #include <commdlg.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <windowsx.h>
+#include "media.h"
 #include "MPCHC-Scrobbler.h"
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "shell32.lib")
 
 #include "mpcapi.h"
 #include "smtc.h"
@@ -19,6 +25,9 @@ static BOOL appleEnabled;
 #include "log_store.h"
 #include "log_view.h"
 static HWND mainWindow, account, setupButton;
+#define WM_TRAY_ICON (WM_APP + 49)
+static UINT taskbarCreated;
+static BOOL trayEnabled, trayAvailable, probeNoticePending;
 static HWND token, verify, lbStatus;
 
 static HWND logList, logTitle, tokenTitle;
@@ -37,50 +46,34 @@ static int px(int logical)
     return MulDiv(logical, uiDpi, 96);
 }
 
-static int CALLBACK found_font(const LOGFONTW *face, const TEXTMETRICW *metrics, DWORD type, LPARAM result)
+static void apply_fonts(HWND window, BOOL accountFonts)
 {
-    (void)face; (void)metrics; (void)type;
-    *(BOOL *)result = TRUE;
-    return 0;
-}
-
-static void apply_fonts(void)
-{
+    UINT dpi = GetDpiForWindow(window);
     NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
-    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, uiDpi)) return;
-    LOGFONTW family = {.lfCharSet = DEFAULT_CHARSET, .lfFaceName = L"Microsoft YaHei UI"};
-    BOOL installed = FALSE;
-    HDC screen = GetDC(NULL);
-    if (screen) {
-        EnumFontFamiliesExW(screen, &family, found_font, (LPARAM)&installed, 0);
-        ReleaseDC(NULL, screen);
-    }
+    if (!SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi)) return;
     HWND controls[] = {tokenTitle, token, verify, lbStatus, apiLabel, logTitle, logList};
     int logHeight = px(log_row_height());
     int statusHeight = px(14), titleHeight = px(20);
-    for (int i = 0; i < FONT_COUNT; ++i) {
+    for (int i = accountFonts ? TOKEN_LABEL : STATUS_TEXT; i < (accountFonts ? STATUS_TEXT : FONT_COUNT); ++i) {
         LOGFONTW face = metrics.lfMessageFont;
-        if (installed) {
-            wcscpy_s(face.lfFaceName, LF_FACESIZE, family.lfFaceName);
-            face.lfCharSet = DEFAULT_CHARSET;
-        }
-        if (i == VERIFY_BUTTON) {
-            HFONT dialogFont = (HFONT)SendMessageW(account, WM_GETFONT, 0, 0);
-            GetObjectW(dialogFont, sizeof(face), &face);
-        }
-        face.lfWeight = FW_NORMAL;
         int points = i == VERIFY_BUTTON ? 90 : i == STATUS_TEXT ? 90 : i == LOG_TEXT ? 80 : i == PLAYING_TEXT ? 105 :
-                     10 * (MulDiv(abs(face.lfHeight), 72, uiDpi) + offsets[i]);
+                     10 * (MulDiv(abs(face.lfHeight), 72, dpi) + offsets[i]);
 #ifdef _DEBUG
         if (customPoints[i]) points = customPoints[i];
         displayPoints[i] = points;
 #endif
-        face.lfHeight = -MulDiv(points, uiDpi, 720);
+        face.lfHeight = -MulDiv(points, dpi, 720);
         HFONT font = CreateFontIndirectW(&face);
         if (!font) continue;
         SendMessageW(controls[i], WM_SETFONT, (WPARAM)font, TRUE);
-        DeleteObject(fonts[i]);
+        if (i == PLAYING_TEXT) SendMessageW(appleLabel, WM_SETFONT, (WPARAM)font, TRUE);
+        if (i == LOG_LABEL) {
+            SendMessageW(mpcHeading, WM_SETFONT, (WPARAM)font, TRUE);
+            SendMessageW(appleHeading, WM_SETFONT, (WPARAM)font, TRUE);
+        }
+        if (fonts[i]) DeleteObject(fonts[i]);
         fonts[i] = font;
+        if (accountFonts) continue;
         HDC dc = GetDC(controls[i]);
         if (dc) {
             HGDIOBJ old = SelectObject(dc, font);
@@ -96,9 +89,7 @@ static void apply_fonts(void)
         }
     }
 
-    SendMessageW(appleLabel,WM_SETFONT,(WPARAM)fonts[PLAYING_TEXT],TRUE);
-    SendMessageW(mpcHeading,WM_SETFONT,(WPARAM)fonts[LOG_LABEL],TRUE);
-    SendMessageW(appleHeading,WM_SETFONT,(WPARAM)fonts[LOG_LABEL],TRUE);
+    if (accountFonts) return;
     statusTop = px(10);
     playingTop = statusTop + max(px(26), statusHeight + px(8)) + px(8);
     logHeader = titleHeight + px(10);
@@ -218,6 +209,78 @@ ATOM MyRegisterClass(HINSTANCE hInstance)
 //        在此函数中，我们在全局变量中保存实例句柄并
 //        创建和显示主程序窗口。
 //
+static BOOL add_tray_icon(HWND window)
+{
+    NOTIFYICONDATAW icon = {.cbSize = sizeof(icon), .hWnd = window, .uID = 1,
+        .uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
+        .uCallbackMessage = WM_TRAY_ICON,
+        .hIcon = (HICON)GetClassLongPtrW(window, GCLP_HICONSM)};
+    wcscpy_s(icon.szTip, ARRAYSIZE(icon.szTip), szTitle);
+    if (!Shell_NotifyIconW(NIM_ADD, &icon)) return FALSE;
+    icon.uVersion = NOTIFYICON_VERSION_4;
+    if (Shell_NotifyIconW(NIM_SETVERSION, &icon)) return TRUE;
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+    return FALSE;
+}
+
+static void show_main_window(HWND window)
+{
+    ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(GetLastActivePopup(window));
+    if (probeNoticePending) {
+        probeNoticePending = FALSE;
+        PostMessageW(window, WM_FFPROBE_NOTICE, UI_ffprobe_not_found, 0);
+    }
+}
+
+static void remove_tray_icon(HWND window)
+{
+    NOTIFYICONDATAW icon = {.cbSize = sizeof(icon), .hWnd = window, .uID = 1};
+    if (trayAvailable) Shell_NotifyIconW(NIM_DELETE, &icon);
+    trayAvailable = FALSE;
+}
+
+static void check_tray_setting(HWND window)
+{
+    CheckMenuItem(GetMenu(window), IDM_RUN_IN_TRAY,
+                  MF_BYCOMMAND | (trayEnabled ? MF_CHECKED : MF_UNCHECKED));
+}
+
+static void toggle_tray_setting(HWND window)
+{
+    DWORD enabled = !trayEnabled;
+    if (enabled) {
+        trayAvailable = add_tray_icon(window);
+        if (!trayAvailable) {
+            MessageBoxW(window, tr(UI_tray_unavailable), szTitle, MB_ICONERROR);
+            return;
+        }
+    }
+    if (setting_write(L"RunInTray", REG_DWORD, &enabled, sizeof(enabled)) != ERROR_SUCCESS) {
+        if (enabled) remove_tray_icon(window);
+        MessageBoxW(window, tr(UI_tray_save_failed), szTitle, MB_ICONERROR);
+        return;
+    }
+    trayEnabled = enabled;
+    if (!enabled) remove_tray_icon(window);
+    check_tray_setting(window);
+}
+
+static void tray_menu(HWND window, LPARAM position)
+{
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, IDM_TRAY_SHOW, tr(UI_tray_show));
+    AppendMenuW(menu, MF_STRING, IDM_EXIT, tr(UI_menu_exit));
+    SetMenuDefaultItem(menu, IDM_TRAY_SHOW, FALSE);
+    SetForegroundWindow(window);
+    UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+        GET_X_LPARAM(position), GET_Y_LPARAM(position), 0, window, NULL);
+    DestroyMenu(menu);
+    PostMessageW(window, WM_NULL, 0, 0);
+    if (command) PostMessageW(window, WM_COMMAND, command, 0);
+}
+
 BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 {
    hInst = hInstance; // 将实例句柄存储在全局变量中
@@ -232,6 +295,11 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
    SetWindowPos(hWnd, NULL, 0, 0, px(780), px(440), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
    language_menu(hWnd);
    DrawMenuBar(hWnd);
+   taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+   DWORD enabled = 0, bytes = sizeof(enabled);
+   trayEnabled = setting_read(L"RunInTray", REG_DWORD, &enabled, &bytes) == ERROR_SUCCESS && enabled;
+   if (trayEnabled) trayAvailable = add_tray_icon(hWnd);
+   check_tray_setting(hWnd);
    ShowWindow(hWnd, nCmdShow);
    UpdateWindow(hWnd);
 
@@ -251,7 +319,7 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
 #ifdef _DEBUG
 static INT_PTR CALLBACK font_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-    INT_PTR color = theme_dialog(w,msg,wp,lp);
+    INT_PTR color = theme_dialog(w,msg,wp,lp,9);
     if (color) return color;
     (void)lp;
     if (msg == WM_INITDIALOG) {
@@ -291,7 +359,8 @@ static INT_PTR CALLBACK font_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         return TRUE;
     }
     memcpy(customPoints, points, sizeof(points));
-    apply_fonts();
+    apply_fonts(account, TRUE);
+    apply_fonts(mainWindow, FALSE);
     HWND owner = GetParent(w);
     RECT client;
     GetClientRect(owner, &client);
@@ -302,7 +371,7 @@ static INT_PTR CALLBACK font_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 
 static INT_PTR CALLBACK height_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-    INT_PTR color = theme_dialog(w,msg,wp,lp);
+    INT_PTR color = theme_dialog(w,msg,wp,lp,9);
     if (color) return color;
     (void)lp;
     if (msg == WM_INITDIALOG) {
@@ -386,7 +455,7 @@ static void refresh_account(void)
 
 static INT_PTR CALLBACK account_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
-    INT_PTR color = theme_dialog(w,msg,wp,lp);
+    INT_PTR color = theme_dialog(w,msg,wp,lp,9);
     if (color) return color;
     (void)lp;
     if (msg == WM_INITDIALOG) {
@@ -394,7 +463,12 @@ static INT_PTR CALLBACK account_dialog(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         tokenTitle = GetDlgItem(w, IDC_TOKEN_LABEL);
         token = GetDlgItem(w, IDC_TOKEN_EDIT);
         verify = GetDlgItem(w, IDC_TOKEN_VERIFY);
+        apply_fonts(w, TRUE);
         SendMessageW(token, EM_SETLIMITTEXT, 128, 0);
+        return TRUE;
+    }
+    if (msg == WM_UI_REFONT) {
+        apply_fonts(w, TRUE);
         return TRUE;
     }
     if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
@@ -438,21 +512,70 @@ static void update_apple_display(void)
     if (wcscmp(text,previous)) SetWindowTextW(appleLabel,text);
 }
 
+static void probe_notice(HWND window, UiString message, BOOL explicitSelection)
+{
+    static DWORD shown;
+    const DWORD bit = 1; // Bit for the album probe warning.
+    DWORD muted = 0, bytes = sizeof(muted);
+    setting_read(L"MutedProbeWarnings", REG_DWORD, &muted, &bytes);
+    if ((muted & bit) || (!explicitSelection && (shown & bit))) return;
+    shown |= bit;
+    TASKDIALOGCONFIG config = {.cbSize=sizeof(config), .hwndParent=window,
+        .dwFlags=TDF_POSITION_RELATIVE_TO_WINDOW, .dwCommonButtons=TDCBF_OK_BUTTON,
+        .pszWindowTitle=szTitle,.pszMainIcon=TD_WARNING_ICON,.pszContent=tr(message),
+        .pszVerificationText=tr(UI_ffprobe_mute)};
+    BOOL checked=FALSE;
+    if (FAILED(TaskDialogIndirect(&config,NULL,NULL,&checked)))
+        MessageBoxW(window,tr(message),szTitle,MB_OK|MB_ICONWARNING);
+    if (checked) {
+        muted |= bit;
+        setting_write(L"MutedProbeWarnings",REG_DWORD,&muted,sizeof(muted));
+    }
+}
+
 INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    INT_PTR color = theme_dialog(hWnd,message,wParam,lParam);
+    if (trayEnabled && taskbarCreated && message == taskbarCreated) {
+        trayAvailable = add_tray_icon(hWnd);
+        if (!trayAvailable && !IsWindowVisible(hWnd)) show_main_window(hWnd);
+        return TRUE;
+    }
+    INT_PTR color = theme_dialog(hWnd,message,wParam,lParam,9);
     if (color) return color;
     switch (message)
     {
+    case WM_TRAY_ICON:
+        if (!trayAvailable) return TRUE;
+        if (!IsWindowEnabled(hWnd)) {
+            SetForegroundWindow(GetLastActivePopup(hWnd));
+        } else if (LOWORD(lParam) == WM_CONTEXTMENU) {
+            tray_menu(hWnd, (LPARAM)wParam);
+        } else if (LOWORD(lParam) == NIN_SELECT || LOWORD(lParam) == NIN_KEYSELECT) {
+            show_main_window(hWnd);
+        }
+        return TRUE;
     case WM_SETTINGCHANGE:
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED:
         theme_refresh();
         return FALSE;
+    case WM_FFPROBE_NOTICE:
+        if (wParam==UI_ffprobe_not_found) {
+            if (IsWindowVisible(hWnd)) probe_notice(hWnd,(UiString)wParam,FALSE);
+            else probeNoticePending = TRUE;
+        }
+        return TRUE;
     case WM_INITMENUPOPUP:
         if (HIWORD(lParam)) return FALSE;
         CheckMenuRadioItem((HMENU)wParam, IDM_THEME_SYSTEM, IDM_THEME_DARK,
                            IDM_THEME_SYSTEM + theme_current_mode(), MF_BYCOMMAND);
+        if (GetMenuState((HMENU)wParam,IDM_FFPROBE_CLEAR,MF_BYCOMMAND) != (UINT)-1) {
+            WCHAR path[MAX_PATH];
+            DWORD bytes=sizeof(path);
+            LONG status=setting_read(L"FfprobePath",REG_SZ,path,&bytes);
+            BOOL configured=status==ERROR_MORE_DATA || (status==ERROR_SUCCESS && path[0]);
+            EnableMenuItem((HMENU)wParam,IDM_FFPROBE_CLEAR,MF_BYCOMMAND | (configured ? MF_ENABLED : MF_GRAYED));
+        }
         language_list((HMENU)wParam);
         return FALSE;
     case WM_INITDIALOG:
@@ -520,20 +643,16 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
         }
         ShowWindow(logList, showLog ? SW_SHOWNA : SW_HIDE);
         ShowWindow(logTitle, showLog ? SW_SHOWNA : SW_HIDE);
-        apply_fonts();
+        apply_fonts(hWnd, FALSE);
         if (!refresh_log()) language_set(logTitle, UI_log_read_failed);
         if (appleEnabled && !lb_has_status()) refresh_account();
         mpc_init(hWnd, apiLabel);
         smtc_refresh();
         SetTimer(hWnd, 1, 1000, NULL);
         return TRUE;
-    case WM_DPICHANGED: {
-        PostMessageW(hWnd, WM_APP + 31, 0, 0);
-        return FALSE;
-    }
-    case WM_APP + 31: {
+    case WM_UI_REFONT: {
         uiDpi = GetDpiForWindow(hWnd);
-        apply_fonts();
+        apply_fonts(hWnd, FALSE);
         RECT client;
         GetClientRect(hWnd, &client);
         SendMessageW(hWnd, WM_SIZE, 0, MAKELPARAM(client.right, client.bottom));
@@ -657,6 +776,7 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                     HMENU menu = LoadMenuW(hInst, MAKEINTRESOURCEW(IDC_MPCHCSCROBBLER));
                     if (menu && SetMenu(hWnd,menu)) {
                         language_menu(hWnd);
+                        check_tray_setting(hWnd);
                         CheckMenuItem(menu,IDM_SHOW_LOG,MF_BYCOMMAND | (showLog ? MF_CHECKED : MF_UNCHECKED));
                         CheckMenuItem(menu,IDM_APPLE_MUSIC,MF_BYCOMMAND | (appleEnabled ? MF_CHECKED : MF_UNCHECKED));
                         DrawMenuBar(hWnd);
@@ -684,6 +804,9 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                 SetActiveWindow(account);
                 SetFocus(token);
                 break;
+            case IDM_RUN_IN_TRAY:
+                toggle_tray_setting(hWnd);
+                break;
             case IDM_APPLE_MUSIC: {
                 BOOL enabled = !appleEnabled;
                 if (setting_write(L"AppleMusic", REG_DWORD, &enabled, sizeof(enabled)) != ERROR_SUCCESS) {
@@ -702,6 +825,11 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                 mpc_tick();
                 break;
             }
+            case IDM_FFPROBE_CLEAR:
+                if (setting_delete(L"FfprobePath") == ERROR_SUCCESS) {
+                    mpc_reprobe();
+                } else MessageBoxW(hWnd,tr(UI_ffprobe_save_failed),szTitle,MB_ICONERROR);
+                break;
             case IDM_FFPROBE_PATH: {
                 WCHAR path[MAX_PATH] = L"";
                 OPENFILENAMEW dlg = {.lStructSize = sizeof(dlg),
@@ -711,7 +839,14 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                                      .nMaxFile = MAX_PATH,
                                      .Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
                                               OFN_NOCHANGEDIR | OFN_EXPLORER};
+                dlg.lpstrTitle=tr(UI_ffprobe_dialog_title);
                 if (!GetOpenFileNameW(&dlg)) break;
+                UiString error=media_check_path(path);
+                if (error) {
+                    language_set(lbStatus,error);
+                    probe_notice(hWnd,error,TRUE);
+                    break;
+                }
                 if (setting_write(L"FfprobePath", REG_SZ, path,
                                   (DWORD)((wcslen(path) + 1) * sizeof(WCHAR))) != ERROR_SUCCESS) {
                     MessageBoxW(hWnd, tr(UI_ffprobe_save_failed), szTitle, MB_ICONERROR);
@@ -727,7 +862,7 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                 break;
             case IDM_LOG_HEIGHT:
                 if (DialogBoxW(hInst, MAKEINTRESOURCEW(IDD_LOG_HEIGHT), hWnd, height_dialog) == IDOK) {
-                    apply_fonts();
+                    apply_fonts(hWnd, FALSE);
                     RECT r;
                     GetClientRect(hWnd, &r);
                     SendMessageW(hWnd, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
@@ -751,6 +886,9 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                 break;
             case IDM_ABOUT:
                 DialogBox(hInst, MAKEINTRESOURCE(IDD_ABOUTBOX), hWnd, About);
+                break;
+            case IDM_TRAY_SHOW:
+                show_main_window(hWnd);
                 break;
             case IDM_EXIT:
                 DestroyWindow(hWnd);
@@ -778,13 +916,24 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
             EndPaint(hWnd, &ps);
         }
         break;
-    case WM_CLOSE:
-        DestroyWindow(hWnd);
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xfff0) != SC_MINIMIZE || !trayEnabled || !trayAvailable) return FALSE;
+        ShowWindow(hWnd, SW_HIDE);
         return TRUE;
-    case WM_DESTROY:
+    case WM_CLOSE:
+        if (!trayEnabled) DestroyWindow(hWnd);
+        else {
+            if (!trayAvailable) trayAvailable = add_tray_icon(hWnd);
+            if (trayAvailable) ShowWindow(hWnd, SW_HIDE);
+            else MessageBoxW(hWnd, tr(UI_tray_unavailable), szTitle, MB_ICONERROR);
+        }
+        return TRUE;
+    case WM_DESTROY: {
+        remove_tray_icon(hWnd);
         mpc_shutdown();
         PostQuitMessage(0);
         break;
+    }
     case WM_NCDESTROY:
         for (int i = 0; i < FONT_COUNT; ++i) DeleteObject(fonts[i]);
         return FALSE;
@@ -833,7 +982,7 @@ static void draw_about_icon(const DRAWITEMSTRUCT *item)
 // “关于”框的消息处理程序。
 INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
 {
-    INT_PTR color = theme_dialog(hDlg,message,wParam,lParam);
+    INT_PTR color = theme_dialog(hDlg,message,wParam,lParam,9);
     if (color) return color;
     UNREFERENCED_PARAMETER(lParam);
     switch (message)
@@ -844,9 +993,13 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
             return TRUE;
         }
         return FALSE;
-    case WM_INITDIALOG:
+    case WM_INITDIALOG: {
         language_dialog(hDlg);
+        WCHAR version[256];
+        _snwprintf_s(version, ARRAYSIZE(version), _TRUNCATE, tr(UI_about_version), TEXT(APP_VERSION_TEXT));
+        SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, version);
         return (INT_PTR)TRUE;
+    }
 
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL)

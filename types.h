@@ -23,5 +23,5 @@ typedef struct {
     ULONGLONG tick, heard;
     int64_t started;
     LONG account;
-    BOOL submitted;
+    BOOL queued;
 } ListenClock;

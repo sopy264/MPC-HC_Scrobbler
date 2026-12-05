@@ -11,13 +11,13 @@
     $env:WIX_SHA256 is set.
 
     The script verifies its own output: the MSI must exist and be larger than 100 KB, and the
-    portable ZIP must contain the executable, portable.flag, ThirdPartyNotices.txt and the
-    lang\ placeholder. A packaging problem fails the build instead of shipping a broken package.
+    portable ZIP must contain the executable, portable.flag and ThirdPartyNotices.txt.
+    A packaging problem fails the build instead of shipping a broken package.
 #>
 [CmdletBinding()]
 param(
     [string]$ReleaseDir,
-    [string]$Version = "0.1.0",
+    [string]$Version,
     [string]$WixBin = $env:WIX,
     [ValidateSet("x86","x64","x86_64","arm64")][string]$Architecture = "x64",
     [ValidateSet("Debug","Release")][string]$Configuration = "Release",
@@ -28,6 +28,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $root = (Resolve-Path "$PSScriptRoot/..").Path
+$Version = & "$root/tools/resolve-version.ps1" -Manifest "$root/vcpkg.json" -Version $Version
 $arch = $Architecture.ToLowerInvariant()
 if ($arch -eq "x86_64") { $arch = "x64" }
 if (!$ReleaseDir) { $ReleaseDir = Join-Path $root "$arch/$Configuration" }
@@ -67,7 +68,6 @@ function Test-WixBin([string]$Dir) {
     return (Test-Path -LiteralPath (Join-Path $Dir "candle.exe")) -and (Test-Path -LiteralPath (Join-Path $Dir "light.exe"))
 }
 
-if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Version must use major.minor.build." }
 
 # --- locate the WiX toolchain --------------------------------------------
 $wixRoot = $null
@@ -114,29 +114,19 @@ try {
     $exe = Join-Path $payload "MPCHC-Scrobbler.exe"
     Copy-Item -LiteralPath $sourceExe -Destination $exe -Force
     Assert-TargetBinary $exe
+    $binaryVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion
+    if ($binaryVersion -ne $Version) {
+        throw "Executable version '$binaryVersion' differs from package version '$Version'. Rebuild the executable with the requested version."
+    }
 
     $share = Join-Path $root "vcpkg_installed/$arch-windows-static/$arch-windows-static/share"
     $notices = foreach ($lib in "cjson","zstd") { $lib; Get-Content -Raw -LiteralPath "$share/$lib/copyright" }
     Set-Content -Encoding utf8 -LiteralPath "$payload/ThirdPartyNotices.txt" -Value $notices
 
-    # The bundled English and Simplified Chinese packs are embedded in the EXE as resources.
-    # This folder is where a user drops their own .json language pack, so it ships with a
-    # placeholder file: WiX needs a File row for the folder and Compress-Archive drops empty
-    # directories. It is created before candle runs so it ends up in the MSI payload as well.
-    $langDir = Join-Path $payload "lang"
-    New-Item -Type Directory -Path $langDir -Force | Out-Null
-    $langText = @"
-Custom language packs
-====================
-
-Drop a *.json language pack into this folder and restart MPCHC-Scrobbler to use it.
-The file name selects the language, for example en.json or zh-CN.json, and the JSON
-keys are the string IDs listed in ui_strings.def.
-
-The bundled English and Simplified Chinese packs are embedded in MPCHC-Scrobbler.exe,
-so this folder may stay empty unless you add your own translation.
-"@
-    [IO.File]::WriteAllText((Join-Path $langDir "README.txt"), $langText, (New-Object Text.UTF8Encoding $false))
+    # The bundled English and Simplified Chinese packs are embedded in the EXE as
+    # resources, so nothing has to be shipped for them. A user who wants a
+    # custom translation creates a "lang" folder next to the EXE and drops a
+    # *.json pack into it; see the README.
 
     # --- build the MSI ---------------------------------------------------
     Invoke-Native (Join-Path $wixRoot "candle.exe") @(
@@ -173,7 +163,7 @@ so this folder may stay empty unless you add your own translation.
     } finally {
         $archive.Dispose()
     }
-    foreach ($required in "MPCHC-Scrobbler.exe","portable.flag","ThirdPartyNotices.txt","lang/README.txt") {
+    foreach ($required in "MPCHC-Scrobbler.exe","portable.flag","ThirdPartyNotices.txt") {
         if ($entries -notcontains $required) { throw "The portable ZIP is missing $required. Entries: $($entries -join ', ')" }
     }
 
