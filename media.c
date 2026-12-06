@@ -60,7 +60,8 @@ static BOOL executable_pe(HANDLE file)
     else if (magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC) minimum = offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory);
     else return FALSE;
     return header.SizeOfOptionalHeader >= minimum &&
-           offset + header.SizeOfOptionalHeader + (LONGLONG)header.NumberOfSections * sizeof(IMAGE_SECTION_HEADER)
+           offset + (LONGLONG)header.SizeOfOptionalHeader +
+               (LONGLONG)header.NumberOfSections * (LONGLONG)sizeof(IMAGE_SECTION_HEADER)
                <= length.QuadPart;
 }
 
