@@ -407,13 +407,11 @@ static BOOL title_matches_media(const WCHAR *title, const WCHAR *label, const WC
 BOOL smtc_untagged_music(const WCHAR *exe, const WCHAR *label, const WCHAR *media)
 {
     BOOL exactFound = FALSE, exactResult = FALSE;
-    BOOL anyUntaggedMusic = FALSE;
     AcquireSRWLockShared(&lock);
     if (GetTickCount64() - updated < 5000) {
         for (UINT32 i = 0; i < entryCount; ++i) {
             const Entry *e = &entries[i];
             if (!smtc_player_matches(e->player, exe)) continue;
-            BOOL missingMeta = !e->title[0] || !e->artist[0];
             if (title_matches_media(e->title, label, media)) {
                 exactFound = TRUE;
                 // MPC-HC falls back to the filename/playlist label for SMTC Title and
@@ -421,11 +419,10 @@ BOOL smtc_untagged_music(const WCHAR *exe, const WCHAR *label, const WCHAR *medi
                 if (e->kind == MEDIA_AUDIO) exactResult = TRUE;
                 else if (e->kind == MEDIA_OTHER) { exactResult = FALSE; break; }
             }
-            if (e->kind == MEDIA_AUDIO && missingMeta) anyUntaggedMusic = TRUE;
         }
     }
     ReleaseSRWLockShared(&lock);
-    return exactFound ? exactResult : anyUntaggedMusic;
+    return exactFound && exactResult;
 }
 
 void smtc_close(void)

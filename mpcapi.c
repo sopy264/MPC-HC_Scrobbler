@@ -116,6 +116,7 @@ static Song effective_song(const Peer *p, BOOL *fromCue);
 static void queue_poll(HWND window, PollKind kind, DWORD command);
 static void count_peer(Peer *p);
 static void update_presence(void);
+static void start_probe(MediaProbe *probe, const WCHAR *file);
 
 static Peer *lookup(HWND window)
 {
@@ -555,6 +556,10 @@ static void update_cue(Peer *p)
         reset_cue(p);
         StringCchCopyW(p->cueSource, ARRAYSIZE(p->cueSource), media);
         StringCchCopyW(p->cueLabel, ARRAYSIZE(p->cueLabel), p->song.file);
+        if (media[0] && _wcsicmp(p->song.file, media) &&
+            !p->probe.process && p->probe.kind == MEDIA_UNKNOWN &&
+            p->probe.error == UI_media_read_failed)
+            start_probe(&p->probe, media);
     }
     if (p->cue || p->cueChecked || p->cuePending) return;
 
@@ -567,10 +572,14 @@ static void update_cue(Peer *p)
         p->cueChecked = TRUE;
         return;
     }
-    // Trigger CUE discovery once we have the playlist audio path and SMTC confirms
-    // playback type is Music without complete artist/title metadata.
+    if (p->probe.kind == MEDIA_OTHER) {
+        p->cueChecked = TRUE;
+        return;
+    }
+    // Trigger CUE discovery once we have the playlist audio path and either SMTC
+    // confirms a matching Music session or ffprobe confirms an audio-only file.
     if (!media[0]) return;
-    if (!smtc_untagged_music(p->exe, p->song.file, media)) return;
+    if (!smtc_untagged_music(p->exe, p->song.file, media) && p->probe.kind != MEDIA_AUDIO) return;
     start_cue_lookup(p, FALSE, media, NULL);
 }
 
