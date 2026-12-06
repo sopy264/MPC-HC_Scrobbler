@@ -119,6 +119,8 @@
     "player_apple_music": "Apple Music",
     "account_title": "ListenBrainz",
     "run_in_tray": "在系统托盘运行",
+    "start_at_login": "登录时自动启动",
+    "startup_save_failed": "无法更新开机自启动设置。",
     "tray_save_failed": "无法保存系统托盘设置。",
     "tray_unavailable": "无法添加系统托盘图标。",
     "tray_show": "显示主窗口",

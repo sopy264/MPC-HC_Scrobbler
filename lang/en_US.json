@@ -119,6 +119,8 @@
     "player_apple_music": "Apple Music",
     "account_title": "ListenBrainz",
     "run_in_tray": "Run in system tray",
+    "start_at_login": "Start at login",
+    "startup_save_failed": "Could not update the start at login setting.",
     "tray_save_failed": "Could not save the system tray setting.",
     "tray_unavailable": "Could not add the system tray icon.",
     "tray_show": "Show main window",

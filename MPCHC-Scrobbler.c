@@ -27,7 +27,7 @@ static BOOL appleEnabled;
 static HWND mainWindow, account, setupButton;
 #define WM_TRAY_ICON (WM_APP + 49)
 static UINT taskbarCreated;
-static BOOL trayEnabled, trayAvailable, probeNoticePending;
+static BOOL trayEnabled, trayAvailable, probeNoticePending, autostartLaunch;
 static HWND token, verify, lbStatus;
 
 static HWND logList, logTitle, tokenTitle;
@@ -112,6 +112,22 @@ BOOL                InitInstance(HINSTANCE, int);
 INT_PTR CALLBACK    main_dialog(HWND, UINT, WPARAM, LPARAM);
 INT_PTR CALLBACK    About(HWND, UINT, WPARAM, LPARAM);
 
+static BOOL has_autostart_flag(void)
+{
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return FALSE;
+    BOOL found = FALSE;
+    for (int i = 1; i < argc; ++i) {
+        if (!_wcsicmp(argv[i], L"--autostart")) {
+            found = TRUE;
+            break;
+        }
+    }
+    LocalFree(argv);
+    return found;
+}
+
 int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
                      _In_opt_ HINSTANCE hPrevInstance,
                      _In_ LPWSTR    lpCmdLine,
@@ -119,6 +135,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 {
     UNREFERENCED_PARAMETER(hPrevInstance);
     UNREFERENCED_PARAMETER(lpCmdLine);
+    autostartLaunch = has_autostart_flag();
 
 
 
@@ -229,6 +246,7 @@ static BOOL add_tray_icon(HWND window)
 static void show_main_window(HWND window)
 {
     ShowWindow(window, IsIconic(window) ? SW_RESTORE : SW_SHOW);
+    UpdateWindow(window);
     SetForegroundWindow(GetLastActivePopup(window));
     if (probeNoticePending) {
         probeNoticePending = FALSE;
@@ -269,6 +287,88 @@ static void toggle_tray_setting(HWND window)
     check_tray_setting(window);
 }
 
+static const WCHAR startupRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const WCHAR startupApprovedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+static const WCHAR startupValueName[] = L"MPCHC-Scrobbler";
+
+static BOOL startup_exe_path(WCHAR exe[MAX_PATH])
+{
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    return n > 0 && n < MAX_PATH && !wcschr(exe, L'"');
+}
+
+static BOOL startup_command_matches(const WCHAR *command, const WCHAR *exe)
+{
+    while (*command == L' ' || *command == L'\t') ++command;
+    const WCHAR *start = command, *end = NULL;
+    if (*start == L'"') {
+        ++start;
+        end = wcschr(start, L'"');
+        if (!end) return FALSE;
+    } else {
+        end = start;
+        while (*end && *end != L' ' && *end != L'\t') ++end;
+    }
+    size_t len = (size_t)(end - start);
+    return len == wcslen(exe) && !_wcsnicmp(start, exe, len);
+}
+
+static BOOL startup_approved_disabled(void)
+{
+    BYTE data[16] = {0};
+    DWORD bytes = sizeof(data);
+    LONG status = RegGetValueW(HKEY_CURRENT_USER, startupApprovedKey, startupValueName,
+                               RRF_RT_REG_BINARY, NULL, data, &bytes);
+    return status == ERROR_SUCCESS && bytes >= 1 && (data[0] & 1) != 0;
+}
+
+static BOOL startup_is_enabled(void)
+{
+    WCHAR exe[MAX_PATH], value[MAX_PATH + 64];
+    if (!startup_exe_path(exe)) return FALSE;
+    DWORD bytes = sizeof(value);
+    LONG status = RegGetValueW(HKEY_CURRENT_USER, startupRunKey, startupValueName,
+                               RRF_RT_REG_SZ, NULL, value, &bytes);
+    return status == ERROR_SUCCESS && startup_command_matches(value, exe) && !startup_approved_disabled();
+}
+
+static BOOL startup_set_enabled(BOOL enabled)
+{
+    if (!enabled) {
+        LONG status = RegDeleteKeyValueW(HKEY_CURRENT_USER, startupRunKey, startupValueName);
+        return status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND;
+    }
+    WCHAR exe[MAX_PATH], command[MAX_PATH + 32];
+    if (!startup_exe_path(exe)) return FALSE;
+    if (swprintf_s(command, ARRAYSIZE(command), L"\"%s\" --autostart", exe) < 0) return FALSE;
+    HKEY key = NULL;
+    LONG status = RegCreateKeyExW(HKEY_CURRENT_USER, startupRunKey, 0, NULL, 0, KEY_SET_VALUE, NULL, &key, NULL);
+    if (status != ERROR_SUCCESS) return FALSE;
+    status = RegSetValueExW(key, startupValueName, 0, REG_SZ,
+                            (const BYTE *)command, (DWORD)((wcslen(command) + 1) * sizeof(WCHAR)));
+    RegCloseKey(key);
+    if (status != ERROR_SUCCESS) return FALSE;
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, startupApprovedKey, startupValueName);
+    return TRUE;
+}
+
+static void check_startup_setting(HWND window)
+{
+    CheckMenuItem(GetMenu(window), IDM_START_AT_LOGIN,
+                  MF_BYCOMMAND | (startup_is_enabled() ? MF_CHECKED : MF_UNCHECKED));
+}
+
+static void toggle_startup_setting(HWND window)
+{
+    BOOL next = !startup_is_enabled();
+    if (!startup_set_enabled(next)) {
+        MessageBoxW(window, tr(UI_startup_save_failed), szTitle, MB_ICONERROR);
+        return;
+    }
+    check_startup_setting(window);
+}
+
 static void tray_menu(HWND window, LPARAM position)
 {
     HMENU menu = CreatePopupMenu();
@@ -303,8 +403,11 @@ BOOL InitInstance(HINSTANCE hInstance, int nCmdShow)
    trayEnabled = setting_read(L"RunInTray", REG_DWORD, &enabled, &bytes) == ERROR_SUCCESS && enabled;
    if (trayEnabled) trayAvailable = add_tray_icon(hWnd);
    check_tray_setting(hWnd);
-   ShowWindow(hWnd, nCmdShow);
-   UpdateWindow(hWnd);
+   check_startup_setting(hWnd);
+   if (!(autostartLaunch && trayEnabled && trayAvailable)) {
+      ShowWindow(hWnd, nCmdShow);
+      UpdateWindow(hWnd);
+   }
 
    return TRUE;
 }
@@ -572,6 +675,8 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
         if (HIWORD(lParam)) return FALSE;
         CheckMenuRadioItem((HMENU)wParam, IDM_THEME_SYSTEM, IDM_THEME_DARK,
                            IDM_THEME_SYSTEM + theme_current_mode(), MF_BYCOMMAND);
+        if (GetMenuState((HMENU)wParam, IDM_START_AT_LOGIN, MF_BYCOMMAND) != (UINT)-1)
+            check_startup_setting(hWnd);
         if (GetMenuState((HMENU)wParam,IDM_FFPROBE_CLEAR,MF_BYCOMMAND) != (UINT)-1) {
             WCHAR path[MAX_PATH];
             DWORD bytes=sizeof(path);
@@ -783,6 +888,7 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                     if (menu && SetMenu(hWnd,menu)) {
                         language_menu(hWnd);
                         check_tray_setting(hWnd);
+                        check_startup_setting(hWnd);
                         CheckMenuItem(menu,IDM_SHOW_LOG,MF_BYCOMMAND | (showLog ? MF_CHECKED : MF_UNCHECKED));
                         CheckMenuItem(menu,IDM_APPLE_MUSIC,MF_BYCOMMAND | (appleEnabled ? MF_CHECKED : MF_UNCHECKED));
                         DrawMenuBar(hWnd);
@@ -812,6 +918,9 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
                 break;
             case IDM_RUN_IN_TRAY:
                 toggle_tray_setting(hWnd);
+                break;
+            case IDM_START_AT_LOGIN:
+                toggle_startup_setting(hWnd);
                 break;
             case IDM_APPLE_MUSIC: {
                 BOOL enabled = !appleEnabled;
