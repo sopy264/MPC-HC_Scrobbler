@@ -227,6 +227,9 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgTargetsImported)' != 'true'" />
+  <Target Name="StageReleaseArtifact" AfterTargets="AfterBuild" Condition="'$(Configuration)'=='Release' and '$(SkipReleaseStaging)'!='true'">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)tools\stage-release.ps1&quot; -Manifest &quot;$(ProjectDir)vcpkg.json&quot; -TargetPath &quot;$(TargetPath)&quot; -Platform &quot;$(Platform)&quot; -OutputRoot &quot;$(ProjectDir)artifacts\releases&quot; $(AppVersionArgument)" />
+  </Target>
   <ItemDefinitionGroup>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(IntDir);$(_ZVcpkgCurrentInstalledDir)share;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
