@@ -41,7 +41,7 @@ MPCHC-Scrobbler/
 /packaging/stage/
 
 # Pinned toolchain downloads (WiX). The fetch script itself stays tracked.
-/tools/wix/
+/tools/
 
 # vcpkg manifest restore
 vcpkg_installed/
@@ -52,4 +52,4 @@ RCa35644
 RCb35644
 
 
-/mpc-src/
+.mpc-src/

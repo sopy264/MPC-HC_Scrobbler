@@ -221,11 +221,6 @@
     <Image Include="MPCHC-Scrobbler.ico" />
     <Image Include="small.ico" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="ANALYSIS_SUMMARY.md" />
-    <None Include="CLONE_BUILD_ISSUES.md" />
-    <None Include="QUICK_REFERENCE.md" />
-  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <Import Project="$(VcpkgRoot)\scripts\buildsystems\msbuild\vcpkg.targets" Condition="'$(VcpkgTargetsImported)' != 'true'" />
   <ItemDefinitionGroup>

@@ -1,5 +1,6 @@
 {
   "name": "English",
+  "version": "0.0.1",
   "strings": {
     "verified_smtc": "Verified %s. Monitoring the SMTC session API.",
     "monitoring_smtc": "Monitoring the SMTC session API",
