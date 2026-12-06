@@ -122,6 +122,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE hInstance,
 
 
 
+    INITCOMMONCONTROLSEX icc = {.dwSize = sizeof(icc), .dwICC = ICC_LINK_CLASS};
+    InitCommonControlsEx(&icc);
+
     // 初始化全局字符串
     DWORD storageError = storage_init();
     if (storageError) {
@@ -1001,7 +1004,43 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
         WCHAR version[256];
         _snwprintf_s(version, ARRAYSIZE(version), _TRUNCATE, tr(UI_about_version), TEXT(APP_VERSION_TEXT));
         SetDlgItemTextW(hDlg, IDC_ABOUT_VERSION, version);
+        WCHAR author[256];
+        _snwprintf_s(author, ARRAYSIZE(author), _TRUNCATE, tr(UI_about_author),
+                     L"<a href=\"https://github.com/sopy264\">sopy264</a> · "
+                     L"<a href=\"https://github.com/sopy264/MPC-HC_scrobbler\">GitHub</a>");
+        SetDlgItemTextW(hDlg, IDC_ABOUT_AUTHOR, author);
+        SetDlgItemTextW(hDlg, IDC_ABOUT_LICENSES,
+                        L"<a href=\"https://github.com/DaveGamble/cJSON/blob/master/LICENSE\">cJSON (MIT)</a> · "
+                        L"<a href=\"https://github.com/facebook/zstd/blob/dev/LICENSE\">Zstandard (BSD)</a> · "
+                        L"<a href=\"https://github.com/lipnitsk/libcue/blob/master/LICENSE\">libcue (GPL-2.0)</a>\r\n"
+                        L"<a href=\"https://github.com/clsid2/mpc-hc/blob/develop/COPYING.txt\">MPC-HC (GPL-3.0)</a> · "
+                        L"<a href=\"https://ffmpeg.org/legal.html\">FFmpeg / ffprobe</a>");
         return (INT_PTR)TRUE;
+    }
+
+    case WM_NOTIFY: {
+        const NMHDR *hdr = (const NMHDR *)lParam;
+        if (hdr && (hdr->idFrom == IDC_ABOUT_AUTHOR || hdr->idFrom == IDC_ABOUT_LICENSES)) {
+            if (hdr->code == NM_CLICK || hdr->code == NM_RETURN) {
+                const NMLINK *link = (const NMLINK *)lParam;
+                if (!wcsncmp(link->item.szUrl, L"https://", 8))
+                    ShellExecuteW(hDlg, L"open", link->item.szUrl, NULL, NULL, SW_SHOWNORMAL);
+                return (INT_PTR)TRUE;
+            }
+            if (hdr->code == NM_CUSTOMDRAW && theme_is_dark()) {
+                NMCUSTOMDRAW *cd = (NMCUSTOMDRAW *)lParam;
+                if (cd->dwDrawStage == CDDS_PREPAINT) {
+                    SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, CDRF_NOTIFYITEMDRAW);
+                    return (INT_PTR)TRUE;
+                }
+                if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    SetTextColor(cd->hdc, RGB(117, 190, 255));
+                    SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, CDRF_DODEFAULT);
+                    return (INT_PTR)TRUE;
+                }
+            }
+        }
+        break;
     }
 
     case WM_COMMAND:
