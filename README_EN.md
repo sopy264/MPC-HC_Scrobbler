@@ -6,7 +6,7 @@ MPCHC-Scrobbler is a ListenBrainz client written in C17 with a native Win32 inte
 
 ## Getting started
 
-1. Choose the package for your Windows architecture. The standalone EXE runs directly and stores its data in your user profile. For portable use, extract the entire ZIP to a writable folder and keep `portable.flag` next to the executable.
+1. Download the standalone EXE for your Windows architecture and run it directly. By default it uses standard mode (storing data in your user profile). To use portable mode, place the EXE in a writable folder and create an empty `portable.flag` file next to it.
 2. Start `MPCHC-Scrobbler.exe`, open **Settings → ListenBrainz**, paste your user token and click **Verify** to enable submissions. You can find your token in your [ListenBrainz account settings](https://listenbrainz.org/settings/).
 3. Play a track with a title and artist in MPC-HC. The client connects automatically. You can also open **View → WM_COPYDATA API panel** to launch the player or inspect raw messages from each instance. Both applications can normally run under the same standard Windows account.
 4. Open **Settings → Album probe** to select `ffprobe.exe` or clear a custom path. With no custom path set, the client checks directories in `PATH` in order, using only absolute paths to local directories. If it cannot find ffprobe, it still submits listens with the album field empty. Select **Do not show this warning again** to hide future reminders.
@@ -21,11 +21,11 @@ MPCHC-Scrobbler is a ListenBrainz client written in C17 with a native Win32 inte
 
 | Data | Standard | Portable |
 | --- | --- | --- |
-| Token, text logs and compressed archives | `%APPDATA%\MPCHC-Scrobbler\` | `data\` next to the executable |
+| Token, text logs, compressed archives and CUE cache | `%APPDATA%\MPCHC-Scrobbler\` | `data\` next to the executable |
 | UI and language preferences | `HKCU\Software\MPCHC-Scrobbler` | `data\settings.ini` |
 | Resume checkpoints | `%TEMP%\MPCHC-Scrobbler-sessions\` | `data\MPCHC-Scrobbler-sessions\` |
 
-Windows DPAPI encrypts the token for the current user. Enter it again after moving the portable folder to a different computer or Windows account.
+Windows DPAPI encrypts the token for the current user. Enter it again after moving the portable folder to a different computer or Windows account. If **Start at login** is enabled, it still registers under the current user's Windows Run registry key.
 
 ## Build from source
 
