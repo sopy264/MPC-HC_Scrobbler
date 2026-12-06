@@ -31,16 +31,10 @@ MPCHC-Scrobbler/
 *.bak
 *.user
 
-# WiX intermediates
-*.wixpdb
-*.wixobj
-
-# Packaging output and staging directories
+# Package output directories
 /packages/
-/packaging/output/
-/packaging/stage/
 
-# Pinned toolchain downloads (WiX). The fetch script itself stays tracked.
+# Local helper scripts and tool downloads (tracked build scripts remain tracked)
 /tools/
 
 # vcpkg manifest restore

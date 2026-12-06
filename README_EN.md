@@ -6,7 +6,7 @@ MPCHC-Scrobbler is a ListenBrainz client written in C17 with a native Win32 inte
 
 ## Getting started
 
-1. Choose the package for your Windows architecture. The MSI installs for the current user and creates a Start menu shortcut. For portable use, extract the entire ZIP to a writable folder and keep `portable.flag` next to the executable.
+1. Choose the package for your Windows architecture. The standalone EXE runs directly and stores its data in your user profile. For portable use, extract the entire ZIP to a writable folder and keep `portable.flag` next to the executable.
 2. Start `MPCHC-Scrobbler.exe`, open **Settings → ListenBrainz**, paste your user token and click **Verify** to enable submissions. You can find your token in your [ListenBrainz account settings](https://listenbrainz.org/settings/).
 3. Play a track with a title and artist in MPC-HC. The client connects automatically. You can also open **View → WM_COPYDATA API panel** to launch the player or inspect raw messages from each instance. Both applications can normally run under the same standard Windows account.
 4. Open **Settings → Album probe** to select `ffprobe.exe` or clear a custom path. With no custom path set, the client checks directories in `PATH` in order, using only absolute paths to local directories. If it cannot find ffprobe, it still submits listens with the album field empty. Select **Do not show this warning again** to hide future reminders.
@@ -19,7 +19,7 @@ MPCHC-Scrobbler is a ListenBrainz client written in C17 with a native Win32 inte
 
 ## Storage
 
-| Data | Installed | Portable |
+| Data | Standard | Portable |
 | --- | --- | --- |
 | Token, text logs and compressed archives | `%APPDATA%\MPCHC-Scrobbler\` | `data\` next to the executable |
 | UI and language preferences | `HKCU\Software\MPCHC-Scrobbler` | `data\settings.ini` |
@@ -58,4 +58,3 @@ Windows DPAPI encrypts the token for the current user. Enter it again after movi
 | [libcue / Jochen Keil, Svend Sorensen and contributors](https://github.com/lipnitsk/libcue) | CUE sheet parsing |
 | [FFmpeg / ffprobe](https://ffmpeg.org/ffprobe.html) | Optional inspection of file metadata and audio/video streams |
 | [Microsoft Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) and [vcpkg](https://github.com/microsoft/vcpkg) | Win32, GSMTC, WinHTTP, DPAPI and native dependency builds |
-| [WiX Toolset](https://wixtoolset.org/) | Windows Installer package generation |

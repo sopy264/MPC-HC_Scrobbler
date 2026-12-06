@@ -6,7 +6,7 @@
 
 ## 使用
 
-1. 选择与 Windows 匹配的架构。MSI 为当前用户安装并创建开始菜单快捷方式。便携版请完整解压 ZIP 到可写目录，保留程序旁的 `portable.flag`。
+1. 选择与 Windows 匹配的架构。独立 EXE 可直接运行，数据保存在当前用户配置目录；便携版请完整解压 ZIP 到可写目录，保留程序旁的 `portable.flag`。
 2. 启动 `MPCHC-Scrobbler.exe`，打开「设置 → ListenBrainz」，粘贴 ListenBrainz 用户 Token，点击「验证并启用」。Token 可从 [ListenBrainz 账号设置](https://listenbrainz.org/settings/) 获取。
 3. 用 MPC-HC 播放有曲名和艺术家的音乐。程序会自动连接，也可以通过「视图 → WM_COPYDATA API 面板」启动播放器或检查各实例的原始消息。两个程序通常都以普通用户身份运行即可。
 4. 在「设置 → 专辑探测」中可以选择 ffprobe.exe，或清除自定义路径。未指定路径时按 PATH 顺序查找本地绝对目录中的 ffprobe.exe。找不到 ffprobe 时仍可上报收听记录，专辑留空；可勾选“不再提示”。
@@ -20,7 +20,7 @@
 
 ## 数据位置
 
-| 数据 | 安装版 | 便携版 |
+| 数据 | 标准模式 | 便携版 |
 | --- | --- | --- |
 | Token、文本日志、压缩归档 | `%APPDATA%\MPCHC-Scrobbler\` | 程序旁的 `data\` |
 | 界面和语言偏好 | `HKCU\Software\MPCHC-Scrobbler` | `data\settings.ini` |
@@ -62,4 +62,3 @@ Token 使用 Windows DPAPI 按用户加密。把便携目录移到另一台电�
 | [libcue / Jochen Keil, Svend Sorensen 与贡献者](https://github.com/lipnitsk/libcue) | CUE 分轨表解析 |
 | [FFmpeg / ffprobe](https://ffmpeg.org/ffprobe.html) | 可选的文件元数据与音视频流探测 |
 | [Microsoft Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) · [vcpkg](https://github.com/microsoft/vcpkg) | Win32、GSMTC、WinHTTP、DPAPI，以及原生依赖构建 |
-| [WiX Toolset](https://wixtoolset.org/) | 生成 Windows Installer 安装包 |
