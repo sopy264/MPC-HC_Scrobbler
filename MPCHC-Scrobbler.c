@@ -1031,10 +1031,6 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
             EndPaint(hWnd, &ps);
         }
         break;
-    case WM_SYSCOMMAND:
-        if ((wParam & 0xfff0) != SC_MINIMIZE || !trayEnabled || !trayAvailable) return FALSE;
-        ShowWindow(hWnd, SW_HIDE);
-        return TRUE;
     case WM_CLOSE:
         if (!trayEnabled) DestroyWindow(hWnd);
         else {
