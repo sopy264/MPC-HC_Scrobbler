@@ -62,7 +62,7 @@ static cJSON *read_external_pack(const WCHAR *name)
 }
 
 static const struct { const WCHAR *name; UINT resource; } bundled[] = {
-    {L"en.json",IDR_LANGUAGE_EN}, {L"zh-CN.json",IDR_LANGUAGE_ZH_CN}
+    {L"en_US.json",IDR_LANGUAGE_EN}, {L"zh-CN.json",IDR_LANGUAGE_ZH_CN}
 };
 
 static BOOL valid_pack(cJSON *json)
@@ -152,18 +152,24 @@ void language_init(void)
     if (FAILED(StringCchCatW(dir,MAX_PATH,L"lang"))) return;
     WCHAR name[MAX_PATH];
     DWORD size=sizeof(name);
-    if (setting_read(L"LanguageFile", REG_SZ, name,&size)==ERROR_SUCCESS && activate(name)) return;
+    if (setting_read(L"LanguageFile", REG_SZ, name,&size)==ERROR_SUCCESS &&
+        (activate(name) || (!_wcsicmp(name,L"en.json") && activate(L"en_US.json")))) return;
     WCHAR locale[LOCALE_NAME_MAX_LENGTH];
     if (LCIDToLocaleName(MAKELCID(GetUserDefaultUILanguage(),SORT_DEFAULT),locale,ARRAYSIZE(locale),0)) {
         StringCchPrintfW(name,MAX_PATH,L"%s.json",locale);
         if (activate(name)) return;
         WCHAR *dash=wcschr(locale,L'-');
-        if (dash) *dash=0;
-        StringCchPrintfW(name,MAX_PATH,L"%s.json",locale);
-        if (activate(name)) return;
+        if (dash) {
+            *dash=L'_';
+            StringCchPrintfW(name,MAX_PATH,L"%s.json",locale);
+            if (activate(name)) return;
+            *dash=0;
+            StringCchPrintfW(name,MAX_PATH,L"%s.json",locale);
+            if (activate(name)) return;
+        }
         if (!_wcsicmp(locale,L"zh") && activate(L"zh-CN.json")) return;
     }
-    activate(L"en.json");
+    activate(L"en_US.json");
 }
 
 void language_close(void)
