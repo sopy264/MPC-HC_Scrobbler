@@ -45,7 +45,7 @@ Windows DPAPI encrypts the token for the current user. Enter it again after movi
    msbuild MPCHC-Scrobbler.slnx /m /p:Configuration=Release /p:Platform=x64
    ```
 
-   On the first build, vcpkg automatically downloads and builds cJSON and zstd. Allow about 2–5 minutes. The x64 Release executable is written to `x64\Release\MPCHC-Scrobbler.exe`.
+   On the first build, vcpkg automatically downloads and builds cJSON, zstd and libcue. Allow about 2–5 minutes. The x64 Release executable is written to `x64\Release\MPCHC-Scrobbler.exe`.
 
 ## Dependencies and credits
 
@@ -55,6 +55,7 @@ Windows DPAPI encrypts the token for the current user. Enter it again after movi
 | [ListenBrainz / MetaBrainz](https://listenbrainz.readthedocs.io/en/latest/users/api/) | Token validation, now-playing updates and listen submissions |
 | [cJSON / Dave Gamble and contributors](https://github.com/DaveGamble/cJSON) | JSON parsing and serialization in C |
 | [Zstandard / Meta and contributors](https://github.com/facebook/zstd) | Compression for archived text logs |
+| [libcue / Jochen Keil, Svend Sorensen and contributors](https://github.com/lipnitsk/libcue) | CUE sheet parsing |
 | [FFmpeg / ffprobe](https://ffmpeg.org/ffprobe.html) | Optional inspection of file metadata and audio/video streams |
 | [Microsoft Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) and [vcpkg](https://github.com/microsoft/vcpkg) | Win32, GSMTC, WinHTTP, DPAPI and native dependency builds |
 | [WiX Toolset](https://wixtoolset.org/) | Windows Installer package generation |

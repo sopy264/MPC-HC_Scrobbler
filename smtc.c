@@ -198,9 +198,9 @@ static BOOL read_entry(Session *session, HSTRING id, Entry *entry)
     if (player_id(id,entry) &&
         SUCCEEDED(session->lpVtbl->TryGetMediaPropertiesAsync(session,&request)) &&
         completed((IUnknown *)request) && SUCCEEDED(request->lpVtbl->GetResults(request,&props)) && props &&
-        SUCCEEDED(props->lpVtbl->get_Title(props,&title)) && title &&
+        SUCCEEDED(props->lpVtbl->get_Title(props,&title)) &&
         SUCCEEDED(props->lpVtbl->get_Artist(props,&artist)) &&
-        SUCCEEDED(StringCchCopyW(entry->title,ARRAYSIZE(entry->title),WindowsGetStringRawBuffer(title,NULL))) &&
+        SUCCEEDED(StringCchCopyW(entry->title,ARRAYSIZE(entry->title),title ? WindowsGetStringRawBuffer(title,NULL) : L"")) &&
         SUCCEEDED(StringCchCopyW(entry->artist,ARRAYSIZE(entry->artist),artist ? WindowsGetStringRawBuffer(artist,NULL) : L""))) {
         ok = TRUE;
         enum __x_ABI_CWindows_CMedia_CMediaPlaybackType value = MediaPlaybackType_Unknown;
@@ -386,6 +386,48 @@ enum PlayerState smtc_player_state(const Song *song, const WCHAR *exe, int *posi
     ReleaseSRWLockShared(&lock);
     return result;
 }
+static BOOL title_matches_media(const WCHAR *title, const WCHAR *label, const WCHAR *media)
+{
+    if (!title[0]) return TRUE;
+    if (label && label[0] && !_wcsicmp(title, label)) return TRUE;
+    if (!media || !media[0]) return FALSE;
+    const WCHAR *base = wcsrchr(media, L'\\');
+    const WCHAR *slash = wcsrchr(media, L'/');
+    if (slash && (!base || slash > base)) base = slash;
+    base = base ? base + 1 : media;
+    if (!_wcsicmp(title, base)) return TRUE;
+    const WCHAR *dot = wcsrchr(base, L'.');
+    if (dot && dot > base) {
+        size_t stem = (size_t)(dot - base);
+        if (wcslen(title) == stem && !_wcsnicmp(title, base, stem)) return TRUE;
+    }
+    return FALSE;
+}
+
+BOOL smtc_untagged_music(const WCHAR *exe, const WCHAR *label, const WCHAR *media)
+{
+    BOOL exactFound = FALSE, exactResult = FALSE;
+    BOOL anyUntaggedMusic = FALSE;
+    AcquireSRWLockShared(&lock);
+    if (GetTickCount64() - updated < 5000) {
+        for (UINT32 i = 0; i < entryCount; ++i) {
+            const Entry *e = &entries[i];
+            if (!smtc_player_matches(e->player, exe)) continue;
+            BOOL missingMeta = !e->title[0] || !e->artist[0];
+            if (title_matches_media(e->title, label, media)) {
+                exactFound = TRUE;
+                // MPC-HC falls back to the filename/playlist label for SMTC Title and
+                // does not clear a previous track's SMTC Artist when the new file has none.
+                if (e->kind == MEDIA_AUDIO) exactResult = TRUE;
+                else if (e->kind == MEDIA_OTHER) { exactResult = FALSE; break; }
+            }
+            if (e->kind == MEDIA_AUDIO && missingMeta) anyUntaggedMusic = TRUE;
+        }
+    }
+    ReleaseSRWLockShared(&lock);
+    return exactFound ? exactResult : anyUntaggedMusic;
+}
+
 void smtc_close(void)
 {
     if (thread) {

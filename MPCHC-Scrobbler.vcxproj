@@ -98,7 +98,7 @@
       <AdditionalManifestFiles>$(IntDir)versioned.manifest;%(AdditionalManifestFiles)</AdditionalManifestFiles>
     </Manifest>
     <Link>
-      <AdditionalDependencies>winhttp.lib;crypt32.lib;cjson.lib;zstd.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>winhttp.lib;crypt32.lib;cjson.lib;zstd.lib;cue.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -179,6 +179,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="log_store.h" />
+    <ClInclude Include="cue_sheet.h" />
+    <ClInclude Include="cue_cache.h" />
     <ClInclude Include="theme.h" />
     <ClInclude Include="types.h" />
     <ClInclude Include="ui_strings.def" />
@@ -199,6 +201,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="log_store.c" />
+    <ClCompile Include="cue_sheet.c" />
+    <ClCompile Include="cue_cache.c" />
     <ClCompile Include="theme.c" />
     <ClCompile Include="language.c" />
     <ClCompile Include="log_view.c" />

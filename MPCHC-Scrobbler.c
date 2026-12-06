@@ -754,6 +754,9 @@ INT_PTR CALLBACK main_dialog(HWND hWnd, UINT message, WPARAM wParam, LPARAM lPar
     case WM_MPC_PAYLOAD:
         mpc_payload(wParam, lParam);
         return TRUE;
+    case WM_MPC_CUE:
+        mpc_cue(wParam, lParam);
+        return TRUE;
     case WM_MPC_QUERY:
         mpc_query((HWND)lParam, (BOOL)wParam);
         return TRUE;

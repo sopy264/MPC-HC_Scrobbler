@@ -48,7 +48,7 @@ Token 使用 Windows DPAPI 按用户加密。把便携目录移到另一台电�
      ```powershell
      msbuild MPCHC-Scrobbler.slnx /m /p:Configuration=Release /p:Platform=x64
      ```
-   - 首次编译会自动下载和编译 vcpkg 依赖 (cjson, zstd) ，耗时 2-5 分钟
+   - 首次编译会自动下载和编译 vcpkg 依赖 (cjson, zstd, libcue) ，耗时 2-5 分钟
    - 输出：`x64\Release\MPCHC-Scrobbler.exe`
 
 ## 依赖与致谢
@@ -59,6 +59,7 @@ Token 使用 Windows DPAPI 按用户加密。把便携目录移到另一台电�
 | [ListenBrainz / MetaBrainz](https://listenbrainz.readthedocs.io/en/latest/users/api/) | Token 验证、正在播放和收听提交 API |
 | [cJSON / Dave Gamble 与贡献者](https://github.com/DaveGamble/cJSON) | C 语言 JSON 编解码 |
 | [Zstandard / Meta 与贡献者](https://github.com/facebook/zstd) | 文本日志压缩归档 |
+| [libcue / Jochen Keil, Svend Sorensen 与贡献者](https://github.com/lipnitsk/libcue) | CUE 分轨表解析 |
 | [FFmpeg / ffprobe](https://ffmpeg.org/ffprobe.html) | 可选的文件元数据与音视频流探测 |
 | [Microsoft Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/) · [vcpkg](https://github.com/microsoft/vcpkg) | Win32、GSMTC、WinHTTP、DPAPI，以及原生依赖构建 |
 | [WiX Toolset](https://wixtoolset.org/) | 生成 Windows Installer 安装包 |

@@ -1,0 +1,13 @@
+{
+  "name": "libcue",
+  "version": "2.4.4",
+  "description": "CUE Sheet Parser Library",
+  "homepage": "https://github.com/lipnitsk/libcue",
+  "license": "GPL-2.0-or-later",
+  "dependencies": [
+    {
+      "name": "vcpkg-cmake",
+      "host": true
+    }
+  ]
+}
